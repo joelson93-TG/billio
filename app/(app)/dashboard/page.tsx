@@ -8,6 +8,15 @@ import { collection, doc, onSnapshot, query, orderBy, getDoc } from "firebase/fi
 import { auth, db } from "@/firebase";
 
 import { useSubscription } from "@/components/SubscriptionProvider";
+import {
+  STATUS, STATUS_LABEL, getStatus, isProforma, getPaymentEntries, getRemainingAmount, todayISO,
+} from "@/lib/invoice";
+
+const escapeHtml = (value: unknown) =>
+  String(value ?? "").replace(/[&<>"']/g, (c) =>
+    (({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }) as Record<string, string>)[c]);
+
+const monthKeyOf = (isoDate: string) => String(isoDate || "").slice(0, 7);
 
 type PeriodType = "all" | "today" | "7d" | "30d" | "month" | "custom";
 
@@ -104,8 +113,8 @@ export default function DashboardPage() {
         qInvoices,
         (querySnapshot: any) => {
           const allFetchedDocs = querySnapshot.docs.map((doc: any) => ({ id: doc.id, ...doc.data() }));
-          setInvoices(allFetchedDocs.filter((doc: any) => doc.type !== "proforma"));
-          setProformas(allFetchedDocs.filter((doc: any) => doc.type === "proforma"));
+          setInvoices(allFetchedDocs.filter((doc: any) => !isProforma(doc)));
+          setProformas(allFetchedDocs.filter((doc: any) => isProforma(doc)));
         },
         (error) => console.warn("Listener invoices arrêté :", error.message)
       );
@@ -128,53 +137,22 @@ export default function DashboardPage() {
     };
   }, [router]);
 
-  const getAmount = (inv: any): number => Number(inv.netAPayer || inv.totalTtc || inv.montant) || 0;
-  const getStatus = (inv: any): string => (inv.status || inv.statut || "").toUpperCase().trim();
-  const isPending = (status: string): boolean => status === "EN_ATTENTE" || status === "EN ATTENTE" || status.includes("PARTIEL");
-  const isPaid = (status: string): boolean => status === "PAYÉ" || status === "PAYE" || status === "RÉGLÉ" || status === "REGLE";
-  const isPartialPayment = (status: string): boolean => status.includes("PARTIEL") || status.includes("PARTIAL");
-
-  const getCollectedAmount = (inv: any): number => {
-    if (Array.isArray(inv.payments) && inv.payments.length > 0) {
-      return inv.payments.reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
-    }
-    const status = getStatus(inv);
-    if (isPaid(status)) return getAmount(inv);
-    if (isPartialPayment(status)) {
-      return Number(
-        inv.montantPaye || inv.montantPayé || inv.montantRegle || inv.montantRéglé || inv.paidAmount ||
-        inv.amountPaid || inv.avance || inv.montantVerse || inv.montantVersé || inv.partialAmount ||
-        inv.versement || inv.montantPartiel || inv.solde || 0
-      );
-    }
-    return 0;
-  };
-
-  const getRemainingAmount = (inv: any): number => Math.max(0, getAmount(inv) - getCollectedAmount(inv));
+  const isPending = (inv: any): boolean => getStatus(inv) === STATUS.PENDING || getStatus(inv) === STATUS.PARTIAL;
 
   const isOverdue30Days = (inv: any): boolean => {
-    const status = getStatus(inv);
-    if (!isPending(status)) return false;
+    if (!isPending(inv)) return false;
     const invDateStr = inv.date || inv.createdAt || Date.now();
     const diffDays = (new Date().getTime() - new Date(invDateStr).getTime()) / (1000 * 60 * 60 * 24);
     return diffDays > 30;
   };
 
-  const isInDateRange = (inv: any): boolean => {
-    if (!filterStartDate && !filterEndDate) return true;
-    const d = new Date(inv.date || inv.createdAt || Date.now());
-    if (filterStartDate) {
-      const start = new Date(filterStartDate);
-      start.setHours(0, 0, 0, 0);
-      if (d < start) return false;
-    }
-    if (filterEndDate) {
-      const end = new Date(filterEndDate);
-      end.setHours(23, 59, 59, 999);
-      if (d > end) return false;
-    }
+  const isDateInRange = (value: string): boolean => {
+    const day = String(value || todayISO()).slice(0, 10);
+    if (filterStartDate && day < filterStartDate) return false;
+    if (filterEndDate && day > filterEndDate) return false;
     return true;
   };
+  const isInDateRange = (inv: any): boolean => isDateInRange(inv.date || inv.createdAt);
 
   const handlePeriodTypeChange = (type: PeriodType) => {
     setFilterPeriodType(type);
@@ -203,58 +181,38 @@ export default function DashboardPage() {
   const filteredInvoices = invoices.filter(isInDateRange);
   const filteredProformas = proformas.filter(isInDateRange);
   const overdueInvoices = filteredInvoices.filter((inv: any) => isOverdue30Days(inv));
-  const pendingInvoices = filteredInvoices.filter((inv: any) => isPending(getStatus(inv)));
+  const pendingInvoices = filteredInvoices.filter((inv: any) => getRemainingAmount(inv) > 0);
   const totalPending = pendingInvoices.reduce((sum: number, inv: any) => sum + getRemainingAmount(inv), 0);
-  const totalRevenue = filteredInvoices.reduce((sum: number, inv: any) => {
-    const status = getStatus(inv);
-    if (isPaid(status) || isPartialPayment(status)) return sum + getCollectedAmount(inv);
-    return sum;
-  }, 0);
+
+  const allPayments = invoices.flatMap((inv: any) => getPaymentEntries(inv).map((payment: any) => ({ ...payment, invoice: inv })));
+  const periodPayments = allPayments.filter((p: any) => isDateInRange(p.date));
+  const totalRevenue = periodPayments.reduce((sum: number, p: any) => sum + Number(p.amount), 0);
 
   const now = new Date();
-  const currentMonth = now.getMonth();
-  const currentYear = now.getFullYear();
-  let caCurrentMonth = 0; let caLastMonth = 0;
-  let pendingCurrentMonth = 0; let pendingLastMonth = 0;
-
-  filteredInvoices.forEach((inv: any) => {
-    const d = new Date(inv.date || inv.createdAt || Date.now());
-    const isCurrentMonth = d.getMonth() === currentMonth && d.getFullYear() === currentYear;
-    const isLastMonth = (currentMonth === 0
-      ? d.getMonth() === 11 && d.getFullYear() === currentYear - 1
-      : d.getMonth() === currentMonth - 1 && d.getFullYear() === currentYear);
-    const status = getStatus(inv);
-    if (isPaid(status) || isPartialPayment(status)) {
-      const collected = getCollectedAmount(inv);
-      if (isCurrentMonth) caCurrentMonth += collected;
-      if (isLastMonth) caLastMonth += collected;
-    }
-    if (isPending(status)) {
-      const remaining = getRemainingAmount(inv);
-      if (isCurrentMonth) pendingCurrentMonth += remaining;
-      if (isLastMonth) pendingLastMonth += remaining;
-    }
-  });
+  const monthKey = (offset: number) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  };
+  const collectedIn = (key: string) =>
+    allPayments.reduce((sum: number, p: any) => (monthKeyOf(p.date) === key ? sum + Number(p.amount) : sum), 0);
 
   const calcVariation = (current: number, previous: number): number =>
     previous === 0 ? (current > 0 ? 100 : 0) : ((current - previous) / previous) * 100;
-  const caVariation = calcVariation(caCurrentMonth, caLastMonth);
+  const caVariation = calcVariation(collectedIn(monthKey(0)), collectedIn(monthKey(1)));
 
   const getChartData = () => {
     const data: Record<string, { mois: string; revenus: number; attente: number }> = {};
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const monthKey = d.toLocaleString('fr-FR', { month: 'short' });
-      data[monthKey] = { mois: monthKey, revenus: 0, attente: 0 };
+      data[monthKey(i)] = { mois: d.toLocaleString('fr-FR', { month: 'short' }), revenus: 0, attente: 0 };
     }
-    filteredInvoices.forEach((inv: any) => {
-      const d = new Date(inv.date || inv.createdAt || Date.now());
-      const monthKey = d.toLocaleString('fr-FR', { month: 'short' });
-      if (data[monthKey]) {
-        const status = getStatus(inv);
-        if (isPaid(status) || isPartialPayment(status)) data[monthKey].revenus += getCollectedAmount(inv);
-        if (isPending(status)) data[monthKey].attente += getRemainingAmount(inv);
-      }
+    periodPayments.forEach((p: any) => {
+      const bucket = data[monthKeyOf(p.date)];
+      if (bucket) bucket.revenus += Number(p.amount);
+    });
+    pendingInvoices.forEach((inv: any) => {
+      const bucket = data[monthKeyOf(inv.date || inv.createdAt)];
+      if (bucket) bucket.attente += getRemainingAmount(inv);
     });
     return Object.values(data);
   };
@@ -273,19 +231,19 @@ export default function DashboardPage() {
   };
 
   const handleGenerateReport = () => {
-    const startDateObj = new Date(reportStart); startDateObj.setHours(0, 0, 0, 0);
-    const endDateObj = new Date(reportEnd); endDateObj.setHours(23, 59, 59, 999);
-    const filteredForReport = invoices.filter((inv: any) => {
-      const invDate = new Date(inv.date || inv.createdAt || Date.now());
-      const status = getStatus(inv);
-      return (isPaid(status) || isPartialPayment(status)) && invDate >= startDateObj && invDate <= endDateObj;
-    });
-    const totalAmount = filteredForReport.reduce((sum: number, inv: any) => sum + getCollectedAmount(inv), 0);
+    const rows = allPayments
+      .filter((p: any) => {
+        const day = String(p.date).slice(0, 10);
+        return day >= reportStart && day <= reportEnd;
+      })
+      .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
+    const totalAmount = rows.reduce((sum: number, p: any) => sum + Number(p.amount), 0);
+    const company = escapeHtml(businessData?.businessName || 'Entreprise');
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
     const htmlContent = `
       <!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8">
-      <title>Journal d'Encaissement - ${businessData?.businessName || 'Entreprise'}</title>
+      <title>Journal d'Encaissement - ${company}</title>
       <style>
         body{font-family:Arial,sans-serif;color:#111827;padding:40px;margin:0;background:#f9fafb;}
         .page-container{background:#fff;padding:40px;border-radius:12px;box-shadow:0 4px 6px -1px rgb(0 0 0/.1);max-width:900px;margin:0 auto;}
@@ -308,29 +266,25 @@ export default function DashboardPage() {
         </div>
         <div class="header">
           <div>
-            <h1 style="margin:0;font-size:22px;text-transform:uppercase;">${businessData?.businessName || 'Entreprise'}</h1>
+            <h1 style="margin:0;font-size:22px;text-transform:uppercase;">${company}</h1>
             <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">Journal des encaissements (Incluant paiements partiels)</p>
           </div>
           <div style="text-align:right;font-size:12px;color:#6b7280;">
-            <p><strong>Période :</strong> ${reportStart} au ${reportEnd}</p>
+            <p><strong>Période :</strong> ${new Date(reportStart).toLocaleDateString('fr-FR')} au ${new Date(reportEnd).toLocaleDateString('fr-FR')}</p>
             <p><strong>Édité le :</strong> ${new Date().toLocaleDateString('fr-FR')}</p>
           </div>
         </div>
         <div style="font-size:18px;font-weight:bold;text-transform:uppercase;margin-bottom:20px;">Situation des encaissements</div>
         <table>
-          <thead><tr><th>N° Facture</th><th>Client</th><th>Date règlement</th><th class="text-right">Montant Encaissé</th></tr></thead>
+          <thead><tr><th>N° Facture</th><th>Client</th><th>Date règlement</th><th>Mode</th><th class="text-right">Montant Encaissé</th></tr></thead>
           <tbody>
-            ${filteredForReport.length > 0 ? filteredForReport.map((inv: any) => {
-              const status = getStatus(inv);
-              const isPartial = isPartialPayment(status);
-              const collected = getCollectedAmount(inv);
-              return `<tr>
-                <td>${inv.number || 'N/A'}${isPartial ? '<br><span class="badge-partial">Paiement partiel</span>' : ''}</td>
-                <td><strong>${inv.clientName}</strong></td>
-                <td>${new Date(inv.date || inv.createdAt || Date.now()).toLocaleDateString('fr-FR')}</td>
-                <td class="text-right"><strong>${new Intl.NumberFormat('fr-FR').format(collected)} F CFA</strong></td>
-              </tr>`;
-            }).join('') : `<tr><td colspan="4" style="text-align:center;color:#9ca3af;padding:40px;">Aucun encaissement sur cette période.</td></tr>`}
+            ${rows.length > 0 ? rows.map((p: any) => `<tr>
+                <td>${escapeHtml(p.invoice.number || 'N/A')}${getStatus(p.invoice) === STATUS.PARTIAL ? '<br><span class="badge-partial">Paiement partiel</span>' : ''}</td>
+                <td><strong>${escapeHtml(p.invoice.clientName)}</strong></td>
+                <td>${p.date ? new Date(p.date).toLocaleDateString('fr-FR') : '—'}</td>
+                <td>${escapeHtml(p.method || '—')}</td>
+                <td class="text-right"><strong>${new Intl.NumberFormat('fr-FR').format(p.amount)} F CFA</strong></td>
+              </tr>`).join('') : `<tr><td colspan="5" style="text-align:center;color:#9ca3af;padding:40px;">Aucun encaissement sur cette période.</td></tr>`}
           </tbody>
         </table>
         <div class="total-box"><span>TOTAL ENCAISSÉ :</span><span>${new Intl.NumberFormat('fr-FR').format(totalAmount)} F CFA</span></div>
@@ -485,7 +439,7 @@ export default function DashboardPage() {
           <div className="text-center md:text-left">
             <p className="text-sm font-medium text-gray-500">Bonjour,</p>
             <h2 className="text-3xl md:text-4xl font-extrabold text-gray-900 tracking-tight break-words">
-              {businessData?.businessName || "JBLESS CONSULTING"}
+              {businessData?.businessName || "Mon entreprise"}
             </h2>
             <p className="lg:hidden text-xs font-medium text-gray-400 mt-2 capitalize">
               {formattedDate} — <span className="font-mono">{formattedTime}</span>
@@ -601,24 +555,24 @@ export default function DashboardPage() {
               <h3 className="text-sm font-extrabold text-gray-900 uppercase tracking-wider">À recouvrer</h3>
             </div>
             <div className="flex-1 overflow-auto p-3">
-              <table className="w-full min-w-[500px] text-left border-collapse">
-                <thead className="bg-gray-50/80 rounded-xl">
+              <table className="w-full sm:min-w-[500px] text-left border-collapse max-sm:block">
+                <thead className="bg-gray-50/80 rounded-xl max-sm:hidden">
                   <tr className="text-gray-400 text-xs font-bold uppercase tracking-wider">
                     <th className="px-4 py-3 rounded-l-xl whitespace-nowrap">Client</th>
                     <th className="px-4 py-3 whitespace-nowrap">N° Facture</th>
                     <th className="px-4 py-3 rounded-r-xl text-right whitespace-nowrap">Montant</th>
                   </tr>
                 </thead>
-                <tbody className="text-sm">
+                <tbody className="text-sm max-sm:block">
                   {pendingInvoices.length > 0 ? pendingInvoices.map((inv: any) => (
-                    <tr key={inv.id} className="hover:bg-gray-50 border-b border-gray-50 group cursor-pointer transition-colors">
-                      <td className="px-4 py-4 font-bold text-gray-800 whitespace-nowrap">{inv.clientName}</td>
-                      <td className="px-4 py-4 font-medium text-gray-500 whitespace-nowrap">{inv.number}</td>
-                      <td className="px-4 py-4 font-black text-red-600 text-right group-hover:text-red-700 whitespace-nowrap">{formatCurrency(getRemainingAmount(inv))}</td>
+                    <tr key={inv.id} className="hover:bg-gray-50 border-b border-gray-50 group cursor-pointer transition-colors max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-center max-sm:gap-x-3 max-sm:px-2 max-sm:py-3">
+                      <td className="px-4 py-4 font-bold text-gray-800 whitespace-nowrap max-sm:p-0 max-sm:col-start-1 max-sm:row-start-1 max-sm:truncate">{inv.clientName}</td>
+                      <td className="px-4 py-4 font-medium text-gray-500 whitespace-nowrap max-sm:p-0 max-sm:col-start-1 max-sm:row-start-2 max-sm:text-xs">{inv.number}</td>
+                      <td className="px-4 py-4 font-black text-red-600 text-right group-hover:text-red-700 whitespace-nowrap max-sm:p-0 max-sm:col-start-2 max-sm:row-start-1 max-sm:row-span-2">{formatCurrency(getRemainingAmount(inv))}</td>
                     </tr>
                   )) : (
-                    <tr>
-                      <td colSpan={3} className="px-4 py-16 text-center text-gray-400 font-medium">
+                    <tr className="max-sm:block">
+                      <td colSpan={3} className="px-4 py-16 text-center text-gray-400 font-medium max-sm:block">
                         <div className="flex flex-col items-center justify-center gap-3"><span className="text-3xl">🎉</span>Toutes vos factures sont réglées !</div>
                       </td>
                     </tr>
@@ -643,37 +597,38 @@ export default function DashboardPage() {
               <Link href="/factures" className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors whitespace-nowrap">Tout voir &rarr;</Link>
             </div>
             <div className="flex-1 overflow-auto p-3">
-              <table className="w-full min-w-[400px] text-left border-collapse">
-                <thead className="bg-gray-50/80 rounded-xl">
+              <table className="w-full sm:min-w-[400px] text-left border-collapse max-sm:block">
+                <thead className="bg-gray-50/80 rounded-xl max-sm:hidden">
                   <tr className="text-gray-400 text-xs font-bold uppercase tracking-wider">
                     <th className="px-4 py-3 rounded-l-xl whitespace-nowrap">N°</th>
                     <th className="px-4 py-3 whitespace-nowrap">Client</th>
                     <th className="px-4 py-3 rounded-r-xl whitespace-nowrap">Statut</th>
                   </tr>
                 </thead>
-                <tbody className="text-sm">
+                <tbody className="text-sm max-sm:block">
                   {recentDocuments.length > 0 ? recentDocuments.slice(0, 5).map((inv: any) => {
                     const status = getStatus(inv);
-                    const pending = isPending(status);
                     return (
-                      <tr key={inv.id} className="hover:bg-gray-50 border-b border-gray-50 cursor-pointer transition-colors">
-                        <td className="px-4 py-4 font-medium text-gray-500 whitespace-nowrap">{inv.number}</td>
-                        <td className="px-4 py-4 font-bold text-gray-800 whitespace-nowrap">{inv.clientName}</td>
-                        <td className="px-4 py-4 whitespace-nowrap">
+                      <tr key={inv.id} className="hover:bg-gray-50 border-b border-gray-50 cursor-pointer transition-colors max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-center max-sm:gap-x-3 max-sm:px-2 max-sm:py-3">
+                        <td className="px-4 py-4 font-medium text-gray-500 whitespace-nowrap max-sm:p-0 max-sm:col-start-1 max-sm:row-start-2 max-sm:text-xs">{inv.number}</td>
+                        <td className="px-4 py-4 font-bold text-gray-800 whitespace-nowrap max-sm:p-0 max-sm:col-start-1 max-sm:row-start-1 max-sm:truncate">{inv.clientName}</td>
+                        <td className="px-4 py-4 whitespace-nowrap max-sm:p-0 max-sm:col-start-2 max-sm:row-start-1 max-sm:row-span-2">
                           <span className={`px-3 py-1.5 rounded-lg text-[10px] font-black tracking-wider uppercase whitespace-nowrap ${
                             activeRecentTab === "proformas"
                               ? 'bg-amber-50 text-amber-600 border border-amber-100'
-                              : pending
-                                ? 'bg-red-50 text-red-600 border border-red-100'
-                                : 'bg-emerald-50 text-emerald-600 border border-emerald-100'
+                              : status === STATUS.CANCELLED
+                                ? 'bg-gray-100 text-gray-500 border border-gray-200'
+                                : isPending(inv)
+                                  ? 'bg-red-50 text-red-600 border border-red-100'
+                                  : 'bg-emerald-50 text-emerald-600 border border-emerald-100'
                           }`}>
-                            {activeRecentTab === "proformas" ? "EN COURS" : status.replace('_', ' ')}
+                            {activeRecentTab === "proformas" ? (inv.convertedToId ? "CONVERTIE" : "EN COURS") : STATUS_LABEL[status]}
                           </span>
                         </td>
                       </tr>
                     );
                   }) : (
-                    <tr><td colSpan={3} className="px-4 py-16 text-center text-gray-400 font-medium">Aucun document trouvé.</td></tr>
+                    <tr className="max-sm:block"><td colSpan={3} className="px-4 py-16 text-center text-gray-400 font-medium max-sm:block">Aucun document trouvé.</td></tr>
                   )}
                 </tbody>
               </table>

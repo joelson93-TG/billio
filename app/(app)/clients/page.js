@@ -9,6 +9,7 @@ import {
 } from "firebase/firestore";
 import { auth, db } from "../../../firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
+import { getRemainingAmount } from "@/lib/invoice";
 
 export default function ClientsPage() {
   const [user, setUser] = useState(null);
@@ -62,21 +63,16 @@ export default function ClientsPage() {
     };
   }, [router]);
 
-  const getClientBalance = (client) => {
-    return invoices
-      .filter((inv) => {
-        const clientMatches =
-          inv.clientId === client.id ||
-          inv.clientName?.toLowerCase().trim() === client.name?.toLowerCase().trim();
-        if (!clientMatches) return false;
-        const status = (inv.status || inv.statut || "").toUpperCase().trim();
-        return status === "EN_ATTENTE" || status === "EN ATTENTE" || status.includes("PARTIEL");
-      })
-      .reduce((sum, inv) => {
-        const amount = Number(inv.totalTtc || inv.netAPayer || inv.total || inv.amount || inv.montant || 0);
-        return sum + amount;
-      }, 0);
-  };
+  // Reste dû du client (hors proformas et factures annulées).
+  // Le nom ne sert qu'aux anciennes factures sans identifiant client.
+  const getClientBalance = (client) =>
+    invoices
+      .filter((inv) =>
+        inv.clientId
+          ? inv.clientId === client.id
+          : inv.clientName?.toLowerCase().trim() === client.name?.toLowerCase().trim()
+      )
+      .reduce((sum, inv) => sum + getRemainingAmount(inv), 0);
 
   // ✅ Bloque l'ouverture du modal si abonnement expiré
   const handleOpenAddModal = () => {

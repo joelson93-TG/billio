@@ -3,69 +3,14 @@
 import { useEffect, useState, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { onAuthStateChanged } from "firebase/auth";
-import { collection, getDocs, addDoc, doc, getDoc } from "firebase/firestore";
+import { collection, getDocs, doc, getDoc } from "firebase/firestore";
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
-
-function numberToWords(num) {
-  if (num === null || num === undefined || isNaN(num)) return "0 (0) Franc CFA";
-  if (num === 0) return "Zéro (0) Franc CFA";
-  const units = ["", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf"];
-  const teens = ["dix", "onze", "douze", "treize", "quatorze", "quinze", "seize", "dix-sept", "dix-huit", "dix-neuf"];
-  const tens = ["", "dix", "vingt", "trente", "quarante", "cinquante", "soixante", "soixante-dix", "quatre-vingt", "quatre-vingt-dix"];
-  function convertLessThanThousand(n) {
-    let str = "";
-    if (n >= 100) {
-      const hundred = Math.floor(n / 100);
-      if (hundred === 1) str += "cent ";
-      else str += units[hundred] + " cent" + (n % 100 === 0 && hundred > 1 ? "s " : " ");
-      n %= 100;
-    }
-    if (n >= 20) {
-      const ten = Math.floor(n / 10);
-      const unit = n % 10;
-      if (ten === 7 || ten === 9) {
-        str += tens[ten - 1] + (unit === 1 ? (ten === 7 ? " et onze" : "-onze") : "-" + teens[unit]);
-      } else if (ten === 8) {
-        str += "quatre-vingt" + (unit === 0 ? "s" : "-" + units[unit]);
-      } else {
-        str += tens[ten] + (unit === 1 ? " et un" : unit > 0 ? "-" + units[unit] : "");
-      }
-    } else if (n >= 10) {
-      str += teens[n - 10];
-    } else if (n > 0) {
-      str += units[n];
-    }
-    return str.trim();
-  }
-  function convert(n) {
-    if (n === 0) return "zéro";
-    let result = "";
-    if (Math.floor(n / 1000000000) > 0) {
-      const billions = Math.floor(n / 1000000000);
-      result += (billions === 1 ? "un milliard" : convertLessThanThousand(billions) + " milliards") + " ";
-      n %= 1000000000;
-    }
-    if (Math.floor(n / 1000000) > 0) {
-      const millions = Math.floor(n / 1000000);
-      result += (millions === 1 ? "un million" : convertLessThanThousand(millions) + " millions") + " ";
-      n %= 1000000;
-    }
-    if (Math.floor(n / 1000) > 0) {
-      const thousands = Math.floor(n / 1000);
-      result += (thousands === 1 ? "mille" : convertLessThanThousand(thousands) + " mille") + " ";
-      n %= 1000;
-    }
-    if (n > 0) result += convertLessThanThousand(n);
-    return result.trim();
-  }
-  const words = convert(num);
-  const capitalizedWords = words.charAt(0).toUpperCase() + words.slice(1);
-  const formattedNumber = num.toLocaleString("fr-FR");
-  return `${capitalizedWords} (${formattedNumber}) Francs CFA`;
-}
-
-const STATUS = { PENDING: "EN_ATTENTE", PAID: "PAYEE", PARTIAL: "PARTIELLE", CANCELLED: "ANNULEE" };
+import {
+  STATUS, DEFAULT_TVA_RATE, DEFAULT_RSPS_RATE, computeTotals, lineAmount, numberToWords, nextInvoiceNumber, todayISO,
+} from "@/lib/invoice";
+import { saveInvoice, newInvoiceRef, DuplicateNumberError } from "@/lib/invoiceStore";
+import { createInvoicePdf } from "@/lib/invoicePdf";
 
 function generateItemId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
@@ -348,17 +293,17 @@ export default function NewInvoicePage() {
   const [allInvoicesData, setAllInvoicesData] = useState([]);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [numberManuallyEdited, setNumberManuallyEdited] = useState(false);
-  const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split("T")[0]);
+  const [invoiceDate, setInvoiceDate] = useState(todayISO());
   const [selectedClientId, setSelectedClientId] = useState("");
   const [invoiceTitle, setInvoiceTitle] = useState("");
   const [notes, setNotes] = useState(""); // 🆕 Notes / conditions pour le client
   const [items, setItems] = useState([{ id: generateItemId(), description: "", quantity: 1, unitPrice: 0 }]);
-  const [status] = useState(STATUS.PENDING);
   const [remise, setRemise] = useState(0);
+  const [mainOeuvre, setMainOeuvre] = useState(0);
   const [hasTva, setHasTva] = useState(false);
-  const [tvaRate, setTvaRate] = useState(18);
+  const [tvaRate, setTvaRate] = useState(DEFAULT_TVA_RATE);
   const [hasRsps, setHasRsps] = useState(false);
-  const [rspsRate, setRspsRate] = useState(5);
+  const [rspsRate, setRspsRate] = useState(DEFAULT_RSPS_RATE);
   const [printOption, setPrintOption] = useState("1"); // 🆕 sélecteur dans le formulaire
 
   const showToast = useCallback((message, type = "success", title) => {
@@ -401,22 +346,7 @@ export default function NewInvoicePage() {
   useEffect(() => {
     if (!currentUser || isLoading || numberManuallyEdited) return;
     const yearRef = invoiceDate ? new Date(invoiceDate).getFullYear() : new Date().getFullYear();
-    const prefix = documentType === "PROFORMA" ? "PRO" : "FAC";
-    const existingNumbers = new Set(allInvoicesData.map((inv) => inv.number));
-    const sameTypeAndYearCount = allInvoicesData.filter((inv) => {
-      const type = inv.type || "FACTURE";
-      return type === documentType && typeof inv.number === "string" && inv.number.includes(`-${yearRef}-`);
-    }).length;
-    let counter = sameTypeAndYearCount + 1;
-    let newNumber = "";
-    let isUnique = false;
-    while (!isUnique) {
-      const sequentialNum = String(counter).padStart(3, "0");
-      newNumber = `${prefix}-${yearRef}-${sequentialNum}`;
-      if (!existingNumbers.has(newNumber)) isUnique = true;
-      else counter++;
-    }
-    setInvoiceNumber(newNumber);
+    setInvoiceNumber(nextInvoiceNumber(documentType, yearRef, allInvoicesData));
   }, [documentType, invoiceDate, allInvoicesData, currentUser, isLoading, numberManuallyEdited]);
 
   const isNumberDuplicate = useMemo(() =>
@@ -424,17 +354,16 @@ export default function NewInvoicePage() {
     [allInvoicesData, invoiceNumber]
   );
 
-  const { totalBrut, montantRemise, totalHt, calculatedTvaAmount, calculatedRspsAmount, totalTtc } = useMemo(() => {
-    const brut = items.reduce((acc, item) => acc + (Number(item.quantity) * Number(item.unitPrice) || 0), 0);
-    const remiseMontant = Math.max(0, Number(remise) || 0);
-    const ht = Math.max(0, brut - remiseMontant);
-    const tva = hasTva ? Math.round(ht * (Number(tvaRate) / 100)) : 0;
-    const rsps = hasRsps ? Math.round(ht * (Number(rspsRate) / 100)) : 0;
-    const ttc = ht + tva - rsps;
-    return { totalBrut: brut, montantRemise: remiseMontant, totalHt: ht, calculatedTvaAmount: tva, calculatedRspsAmount: rsps, totalTtc: ttc };
-  }, [items, remise, hasTva, tvaRate, hasRsps, rspsRate]);
+  const totals = useMemo(
+    () => computeTotals({ items, mainOeuvre, remise, applyTva: hasTva, tvaRate, applyRsps: hasRsps, rspsRate }),
+    [items, mainOeuvre, remise, hasTva, tvaRate, hasRsps, rspsRate]
+  );
+  const {
+    totalAchat: totalBrut, remise: montantRemise, totalHorsTaxe: totalHt,
+    tvaAmount: calculatedTvaAmount, rspsAmount: calculatedRspsAmount, netAPayer,
+  } = totals;
 
-  const remiseTropElevee = Number(remise) > totalBrut;
+  const remiseTropElevee = Number(remise) > totalBrut + totals.mainOeuvre;
 
   const handleAddItem = () => setItems([...items, { id: generateItemId(), description: "", quantity: 1, unitPrice: 0 }]);
   const handleRemoveItem = (itemId) => { if (items.length > 1) setItems(items.filter((i) => i.id !== itemId)); };
@@ -447,6 +376,8 @@ export default function NewInvoicePage() {
     if (isExpired) { showToast("Votre abonnement a expiré. Veuillez le renouveler pour créer de nouveaux documents.", "error"); return; }
     if (customers.length === 0) { showToast("Veuillez créer au moins un client avant de générer un document.", "error"); return; }
     if (isNumberDuplicate) { showToast("Ce numéro de document existe déjà. Merci d'en choisir un autre.", "error"); return; }
+    if (!invoiceNumber.trim() || items.some((i) => !i.description.trim())) { showToast("Renseignez le numéro et la désignation de chaque ligne.", "error"); return; }
+    if (remiseTropElevee) { showToast("La remise dépasse le total.", "error"); return; }
     setShowPreview(true);
   };
 
@@ -454,36 +385,31 @@ export default function NewInvoicePage() {
   const docLabel = documentType === "PROFORMA" ? "Proforma" : "Facture";
   const pdfFilename = `${docLabel}_${invoiceNumber}.pdf`;
 
-  const pdfOptions = useMemo(() => ({
-    margin: 0, filename: pdfFilename,
-    image: { type: "jpeg", quality: 0.98 },
-    html2canvas: { scale: 2, useCORS: true, letterRendering: true },
-    jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-    pagebreak: { mode: ["css", "legacy"] },
-  }), [pdfFilename]);
+  const buildPdf = () => createInvoicePdf({
+    isProforma: documentType === "PROFORMA",
+    number: invoiceNumber, date: invoiceDate, title: invoiceTitle, notes,
+    client: {
+      name: selectedCustomerObj?.name || selectedCustomerObj?.businessName,
+      nif: selectedCustomerObj?.taxId || selectedCustomerObj?.nif,
+      address: selectedCustomerObj?.address,
+      phone: selectedCustomerObj?.phone,
+    },
+    items, totals, applyTva: hasTva, tvaRate, applyRsps: hasRsps, rspsRate,
+    printOption, company: companyData || {},
+  });
 
-  const getPdfBlob = useCallback(async () => {
-    const element = document.getElementById("invoice-printable-container");
-    if (typeof window === "undefined" || !window.html2pdf || !element) return null;
-    return await window.html2pdf().set(pdfOptions).from(element).outputPdf("blob");
-  }, [pdfOptions]);
+  const getPdfBlob = async () => (await buildPdf()).output("blob");
 
-  const handlePrint = async () => {
-    const originalTitle = document.title;
-    document.title = `${docLabel}_${invoiceNumber}_${selectedCustomerObj?.name || selectedCustomerObj?.businessName || "Client"}`;
+  const handleDownloadPdf = async () => {
+    setIsGeneratingPdf(true);
     try {
-      const element = document.getElementById("invoice-printable-container");
-      if (typeof window !== "undefined" && window.html2pdf && element) {
-        setIsGeneratingPdf(true);
-        await window.html2pdf().from(element).set(pdfOptions).save();
-        setIsGeneratingPdf(false);
-      } else { window.print(); }
+      (await buildPdf()).save(pdfFilename);
     } catch (error) {
       console.error("Erreur PDF:", error);
-      showToast("Erreur PDF. Impression standard utilisée.", "error");
+      showToast("Impossible de créer le PDF.", "error");
+    } finally {
       setIsGeneratingPdf(false);
-      window.print();
-    } finally { setTimeout(() => { document.title = originalTitle; }, 1000); }
+    }
   };
 
   const handleSubmit = async () => {
@@ -502,19 +428,19 @@ export default function NewInvoicePage() {
         clientAddress: selectedCustomer?.address || "",
         clientPhone: selectedCustomer?.phone || "",
         clientEmail: selectedCustomer?.email || "",
-        date: invoiceDate, items, remise: montantRemise, status, printOption,
-        paymentDate: "", paymentMethod: "",
+        date: invoiceDate, items, mainOeuvre: totals.mainOeuvre, remise: montantRemise, status: STATUS.PENDING, printOption,
+        payments: [], paymentDate: "", paymentMethod: "",
         createdAt: new Date().toISOString(),
         totalBrut, totalAchat: totalBrut, totalHt, totalHorsTaxe: totalHt,
         hasTva, tvaRate: Number(tvaRate), tvaAmount: calculatedTvaAmount,
         hasRsps, applyRsps: hasRsps, rspsRate: Number(rspsRate), rspsAmount: calculatedRspsAmount,
-        totalTtc, netAPayer: totalTtc,
+        totalTtc: totals.totalTtc, netAPayer,
       };
-      await addDoc(collection(db, "users", currentUser.uid, "invoices"), newInvoiceData);
+      await saveInvoice(currentUser.uid, newInvoiceRef(currentUser.uid), newInvoiceData, { isNew: true });
       router.push("/factures");
     } catch (error) {
       console.error("Erreur lors de la création :", error);
-      showToast("Une erreur est survenue lors de l'enregistrement.", "error");
+      showToast(error instanceof DuplicateNumberError ? error.message : "Une erreur est survenue lors de l'enregistrement.", "error");
     } finally { setIsSaving(false); setShowPreview(false); }
   };
 
@@ -537,7 +463,7 @@ export default function NewInvoicePage() {
   const shareMessage =
     `Bonjour ${clientDisplayName},\n\n` +
     `Veuillez trouver ci-joint la ${docLabel.toLowerCase()} N° ${invoiceNumber} ` +
-    `d'un montant de ${totalTtc.toLocaleString("fr-FR")} F CFA, datée du ${invoiceDate ? new Date(invoiceDate).toLocaleDateString("fr-FR") : ""}.\n\n` +
+    `d'un montant de ${netAPayer.toLocaleString("fr-FR")} F CFA, datée du ${invoiceDate ? new Date(invoiceDate).toLocaleDateString("fr-FR") : ""}.\n\n` +
     `Cordialement,\n${companyData?.companyName || ""}${companyData?.phone ? `\n${companyData.phone}` : ""}`;
 
   const watermarkStyle = {
@@ -570,7 +496,7 @@ export default function NewInvoicePage() {
             <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-gray-400"><path d="M6.4 5L5 6.4 8.6 10 5 13.6 6.4 15 10 11.4 13.6 15 15 13.6 11.4 10 15 6.4 13.6 5 10 8.6z" /></svg>
             Annuler
           </button>
-          <button onClick={handleOpenPreview} disabled={isExpired} className={`px-5 py-2.5 font-medium rounded-xl text-sm transition-all shadow-sm cursor-pointer ${isExpired ? "bg-gray-300 text-gray-500 cursor-not-allowed" : "bg-blue-600 hover:bg-blue-700 text-white"}`}>
+          <button type="submit" form="invoice-form" disabled={isExpired} className={`px-5 py-2.5 font-medium rounded-xl text-sm transition-all shadow-sm cursor-pointer ${isExpired ? "bg-gray-300 text-gray-500 cursor-not-allowed" : "bg-blue-600 hover:bg-blue-700 text-white"}`}>
             {isExpired ? "Abonnement requis" : "Enregistrer"}
           </button>
         </div>
@@ -584,12 +510,12 @@ export default function NewInvoicePage() {
       )}
 
       <main className="print-hidden max-w-4xl mx-auto mt-8 bg-white p-4 md:p-8 rounded-2xl shadow-sm border border-gray-200">
-        <form onSubmit={handleOpenPreview} className="space-y-6">
+        <form id="invoice-form" onSubmit={handleOpenPreview} className="space-y-6">
 
           {/* TYPE DE DOCUMENT */}
-          <div className="flex gap-4 p-1 bg-gray-100 rounded-xl w-max">
-            <button type="button" onClick={() => handleTypeChange("FACTURE")} className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${documentType === "FACTURE" ? "bg-white text-blue-600 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}>Facture Définitive</button>
-            <button type="button" onClick={() => handleTypeChange("PROFORMA")} className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${documentType === "PROFORMA" ? "bg-white text-blue-600 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}>Facture Proforma</button>
+          <div className="flex gap-1 sm:gap-4 p-1 bg-gray-100 rounded-xl w-full sm:w-max">
+            <button type="button" onClick={() => handleTypeChange("FACTURE")} className={`flex-1 sm:flex-none px-2 sm:px-6 py-2 text-sm font-bold rounded-lg transition-all ${documentType === "FACTURE" ? "bg-white text-blue-600 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}>Facture Définitive</button>
+            <button type="button" onClick={() => handleTypeChange("PROFORMA")} className={`flex-1 sm:flex-none px-2 sm:px-6 py-2 text-sm font-bold rounded-lg transition-all ${documentType === "PROFORMA" ? "bg-white text-blue-600 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}>Facture Proforma</button>
           </div>
 
           {/* CLIENT / NUMÉRO / DATE */}
@@ -642,19 +568,31 @@ export default function NewInvoicePage() {
           <div className="pt-4 border-t">
             <h2 className="text-sm font-bold text-gray-800 uppercase tracking-wide mb-3">Désignation des prestations / produits</h2>
             {items.map((item) => (
-              <div key={item.id} className="flex gap-2 mb-2 items-center">
-                <input type="text" value={item.description} onChange={(e) => handleItemChange(item.id, "description", e.target.value)} className="flex-1 p-2.5 border rounded-xl text-sm bg-gray-50 focus:bg-white" placeholder="Description" required />
-                <input type="number" value={item.quantity} onChange={(e) => handleItemChange(item.id, "quantity", e.target.value)} className="w-20 p-2.5 border rounded-xl text-center text-sm bg-gray-50 focus:bg-white" min="1" required />
-                <input type="number" value={item.unitPrice} onChange={(e) => handleItemChange(item.id, "unitPrice", e.target.value)} className="w-32 p-2.5 border rounded-xl text-right text-sm bg-gray-50 focus:bg-white" min="0" placeholder="0" required />
-                <span className="w-10 text-sm font-medium text-gray-500">F</span>
-                {items.length > 1 && (<button type="button" onClick={() => handleRemoveItem(item.id)} className="text-red-500 font-bold px-2 text-lg hover:text-red-700 cursor-pointer">&times;</button>)}
+              <div key={item.id} className="flex flex-col sm:flex-row gap-2 mb-3 sm:mb-2 sm:items-center bg-gray-50 sm:bg-transparent p-3 sm:p-0 rounded-xl border sm:border-0">
+                <input type="text" value={item.description} onChange={(e) => handleItemChange(item.id, "description", e.target.value)} className="w-full sm:flex-1 min-w-0 p-2.5 border rounded-xl text-base sm:text-sm bg-white sm:bg-gray-50 focus:bg-white" placeholder="Description" aria-label="Description" required />
+                <div className="flex gap-2 items-end sm:items-center">
+                  <label className="w-20 shrink-0">
+                    <span className="sm:hidden block text-[10px] font-bold text-gray-500 uppercase mb-0.5">Qté</span>
+                    <input type="number" value={item.quantity} onChange={(e) => handleItemChange(item.id, "quantity", e.target.value)} className="w-full p-2.5 border rounded-xl text-center text-base sm:text-sm bg-white sm:bg-gray-50 focus:bg-white" min="0.01" step="any" aria-label="Quantité" required />
+                  </label>
+                  <label className="flex-1 sm:flex-none sm:w-32 min-w-0">
+                    <span className="sm:hidden block text-[10px] font-bold text-gray-500 uppercase mb-0.5">Prix unitaire (F)</span>
+                    <input type="number" value={item.unitPrice} onChange={(e) => handleItemChange(item.id, "unitPrice", e.target.value)} className="w-full p-2.5 border rounded-xl text-right text-base sm:text-sm bg-white sm:bg-gray-50 focus:bg-white" min="0" placeholder="0" aria-label="Prix unitaire" required />
+                  </label>
+                  <span className="hidden sm:inline w-4 text-sm font-medium text-gray-500">F</span>
+                  {items.length > 1 && (<button type="button" onClick={() => handleRemoveItem(item.id)} aria-label="Retirer la ligne" className="shrink-0 text-red-500 font-bold px-3 py-2 text-lg hover:text-red-700 cursor-pointer">&times;</button>)}
+                </div>
               </div>
             ))}
             <button type="button" onClick={handleAddItem} className="px-4 py-2 border border-blue-600 text-blue-600 hover:bg-blue-50 rounded-xl text-sm font-medium mt-2 transition-colors cursor-pointer">+ Ajouter une ligne</button>
           </div>
 
           {/* REMISE / TVA / RSPS */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t bg-gray-50 p-4 rounded-xl">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4 border-t bg-gray-50 p-4 rounded-xl">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase mb-1">Main d'œuvre (F CFA)</label>
+              <input type="number" min="0" value={mainOeuvre} onChange={(e) => setMainOeuvre(e.target.value)} className="w-full p-2.5 border rounded-lg bg-white text-sm" placeholder="0" />
+            </div>
             <div>
               <label className="block text-xs font-bold text-gray-700 uppercase mb-1">Remise (Montant F CFA)</label>
               <input type="number" min="0" value={remise} onChange={(e) => setRemise(e.target.value)} className="w-full p-2.5 border rounded-lg bg-white text-sm" placeholder="0" />
@@ -684,11 +622,12 @@ export default function NewInvoicePage() {
           <div className="flex justify-end pt-4">
             <div className="w-full sm:w-80 space-y-2 text-sm">
               <div className="flex justify-between text-gray-600"><span>Total Brut :</span><span>{totalBrut.toLocaleString("fr-FR")} F CFA</span></div>
+              {totals.mainOeuvre > 0 && (<div className="flex justify-between text-gray-600"><span>Main d'œuvre :</span><span>{totals.mainOeuvre.toLocaleString("fr-FR")} F CFA</span></div>)}
               {montantRemise > 0 && (<div className="flex justify-between text-red-600"><span>Remise :</span><span>- {montantRemise.toLocaleString("fr-FR")} F CFA</span></div>)}
               <div className="flex justify-between font-bold text-gray-800 pt-1 border-t"><span>Total HT :</span><span>{totalHt.toLocaleString("fr-FR")} F CFA</span></div>
               {hasTva && (<div className="flex justify-between text-gray-600"><span>TVA ({tvaRate}%) :</span><span>{calculatedTvaAmount.toLocaleString("fr-FR")} F CFA</span></div>)}
               {hasRsps && (<div className="flex justify-between text-amber-700"><span>RSPS ({rspsRate}%) :</span><span>- {calculatedRspsAmount.toLocaleString("fr-FR")} F CFA</span></div>)}
-              <div className="flex justify-between text-base font-extrabold pt-3 border-t border-gray-200" style={{ color: mainColor }}><span>Net à Payer (TTC) :</span><span>{totalTtc.toLocaleString("fr-FR")} F CFA</span></div>
+              <div className="flex justify-between text-base font-extrabold pt-3 border-t border-gray-200" style={{ color: mainColor }}><span>Net à Payer :</span><span>{netAPayer.toLocaleString("fr-FR")} F CFA</span></div>
             </div>
           </div>
 
@@ -767,14 +706,13 @@ export default function NewInvoicePage() {
                 max-width: 240px !important;
                 margin-left: auto !important;
               }
-              .logo-img-option2 { height: 75px !important; width: auto !important; max-width: 150px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
+              .logo-img-option2 { height: 80px !important; width: auto !important; max-width: 150px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
 
               /* OPTION 1 */
               .header-grid-option1 { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 14px !important; border-bottom: 1px solid #1f2937 !important; padding-bottom: 1mm !important; margin-bottom: 0 !important; position: relative !important; z-index: 10 !important; align-items: center !important; }
-              .logo-container-option1 { display: flex !important; align-items: center !important; justify-content: center !important; height: 150px !important; width: 100% !important; overflow: hidden !important; flex-shrink: 0 !important; }
-              .logo-img-option1 { height: 150px !important; width: auto !important; max-width: 300px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
+              .logo-container-option1 { display: flex !important; align-items: center !important; justify-content: center !important; height: 210px !important; width: 100% !important; overflow: hidden !important; flex-shrink: 0 !important; }
+              .logo-img-option1 { height: 210px !important; width: auto !important; max-width: 420px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
 
-              /* ⚠️ FIX : plus de margin-top:auto (créait un espace géant + page 2 blanche) */
               .invoice-signature-wrapper { margin-top: 8mm !important; }
               .invoice-signature { margin-bottom: 3mm !important; }
               .invoice-footer { margin-top: 2mm !important; padding-bottom: 1mm !important; }
@@ -802,7 +740,7 @@ export default function NewInvoicePage() {
                     <div className="header-grid-option1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", borderBottom: "1px solid #1f2937", paddingBottom: "8px", marginBottom: "0", position: "relative", zIndex: 10, alignItems: "center" }}>
                       <div className="logo-container-option1" style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "210px", width: "100%", overflow: "hidden", flexShrink: 0 }}>
                         {companyData?.logoUrl ? (
-                          <img src={companyData.logoUrl} alt="Logo" crossOrigin="anonymous" className="logo-img-option1" style={{ height: "210px", width: "auto", maxWidth: "420px", objectFit: "contain", display: "block", flexShrink: 0 }} onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                          <img src={companyData.logoUrl} alt="Logo" crossOrigin="anonymous" className="logo-img-option1" style={{ height: "210px", width: "auto", maxWidth: "100%", objectFit: "contain", display: "block" }} onError={(e) => { e.currentTarget.style.display = "none"; }} />
                         ) : (
                           <span style={{ fontSize: "22px", fontWeight: "900", color: "#1f2937", letterSpacing: "0.05em" }}>{companyData?.companyName || "LOGO"}</span>
                         )}
@@ -859,13 +797,19 @@ export default function NewInvoicePage() {
                           <td className="p-1.5 border border-gray-300 break-words">{item.description || "-"}</td>
                           <td className="p-1.5 border border-gray-300 text-center">{item.quantity}</td>
                           <td className="p-1.5 border border-gray-300 text-right whitespace-nowrap">{Number(item.unitPrice).toLocaleString("fr-FR")}</td>
-                          <td className="p-1.5 border border-gray-300 text-right font-medium whitespace-nowrap">{(Number(item.quantity) * Number(item.unitPrice)).toLocaleString("fr-FR")}</td>
+                          <td className="p-1.5 border border-gray-300 text-right font-medium whitespace-nowrap">{lineAmount(item).toLocaleString("fr-FR")}</td>
                         </tr>
                       ))}
                       <tr className="border border-gray-400 font-bold bg-gray-50">
                         <td colSpan="3" className="p-1.5 border border-gray-400 text-right">TOTAL GENERAL</td>
                         <td className="p-1.5 border border-gray-400 text-right whitespace-nowrap">{totalBrut.toLocaleString("fr-FR")}</td>
                       </tr>
+                      {totals.mainOeuvre > 0 && (
+                        <tr className="border border-gray-400 font-bold bg-gray-50">
+                          <td colSpan="3" className="p-1.5 border border-gray-400 text-right">MAIN D'OEUVRE</td>
+                          <td className="p-1.5 border border-gray-400 text-right whitespace-nowrap">{totals.mainOeuvre.toLocaleString("fr-FR")}</td>
+                        </tr>
+                      )}
                       {montantRemise > 0 && (
                         <tr className="border border-gray-400 font-bold bg-gray-50">
                           <td colSpan="3" className="p-1.5 border border-gray-400 text-right text-red-600">REMISE</td>
@@ -884,7 +828,7 @@ export default function NewInvoicePage() {
                       )}
                       <tr className="border border-gray-400 font-extrabold bg-gray-200">
                         <td colSpan="3" className="p-1.5 border border-gray-400 text-right">MONTANT TTC</td>
-                        <td className="p-1.5 border border-gray-400 text-right whitespace-nowrap">{(totalHt + calculatedTvaAmount).toLocaleString("fr-FR")}</td>
+                        <td className="p-1.5 border border-gray-400 text-right whitespace-nowrap">{totals.totalTtc.toLocaleString("fr-FR")}</td>
                       </tr>
                       {hasRsps && (
                         <tr className="border border-gray-400 font-bold bg-gray-50">
@@ -895,7 +839,7 @@ export default function NewInvoicePage() {
                       {hasRsps && (
                         <tr className="border border-gray-400 font-extrabold bg-gray-300">
                           <td colSpan="3" className="p-1.5 border border-gray-400 text-right">NET À PAYER</td>
-                          <td className="p-1.5 border border-gray-400 text-right whitespace-nowrap">{totalTtc.toLocaleString("fr-FR")}</td>
+                          <td className="p-1.5 border border-gray-400 text-right whitespace-nowrap">{netAPayer.toLocaleString("fr-FR")}</td>
                         </tr>
                       )}
                     </tbody>
@@ -904,7 +848,7 @@ export default function NewInvoicePage() {
 
                 <div className="text-[10px] italic font-medium relative z-10 pt-1">
                   Arrêté à la somme de : <br className="block md:hidden" />
-                  <span className="font-bold underline">{numberToWords(totalTtc)}</span>
+                  <span className="font-bold underline">{numberToWords(netAPayer)}</span>
                 </div>
 
                 {/* 🆕 ENCADRÉ NOTES / CONDITIONS */}
@@ -949,8 +893,8 @@ export default function NewInvoicePage() {
           <div className="print-hidden fixed bottom-0 inset-x-0 z-[60] flex justify-center px-3 pb-4 sm:pb-6 pointer-events-none">
             <div className="pointer-events-auto w-full max-w-lg sm:max-w-2xl bg-white/95 backdrop-blur-md border border-gray-200 shadow-2xl rounded-2xl px-3 py-2.5 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
               <button type="button" onClick={() => setShowPreview(false)} className="flex-1 px-2 sm:px-3 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium rounded-xl text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap">✏️<span className="hidden sm:inline ml-1">Modifier</span></button>
-              <button type="button" onClick={handlePrint} disabled={isGeneratingPdf} className="flex-1 px-2 sm:px-3 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium rounded-xl text-xs sm:text-sm transition-colors cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5 whitespace-nowrap">
-                {isGeneratingPdf ? <span className="inline-block h-4 w-4 border-2 border-gray-400/40 border-t-gray-700 rounded-full animate-spin" /> : "🖨️"}
+              <button type="button" onClick={handleDownloadPdf} disabled={isGeneratingPdf} aria-label="Télécharger le PDF" className="flex-1 px-2 sm:px-3 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium rounded-xl text-xs sm:text-sm transition-colors cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5 whitespace-nowrap">
+                {isGeneratingPdf ? <span className="inline-block h-4 w-4 border-2 border-gray-400/40 border-t-gray-700 rounded-full animate-spin" /> : "📄"}
                 <span className="hidden sm:inline">{isGeneratingPdf ? "..." : "PDF"}</span>
               </button>
               <button type="button" onClick={() => setShowShare(true)} className="flex-1 px-2 sm:px-3 py-2.5 bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 font-medium rounded-xl text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap">📤<span className="hidden sm:inline ml-1">Partager</span></button>

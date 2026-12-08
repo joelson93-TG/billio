@@ -1,0 +1,22 @@
+// Lancer avec : npm test
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { jsPDF } from "jspdf";
+import { buildInvoicePdf, pdfText } from "../lib/invoicePdf.js";
+import { computeTotals } from "../lib/invoice.js";
+
+const build = (count) => {
+  const items = Array.from({ length: count }, (_, i) => ({ description: `Ligne ${i + 1}`, quantity: 1, unitPrice: 1000 }));
+  return buildInvoicePdf(jsPDF, { number: "FAC-2026-001", date: "2026-01-05", items, totals: computeTotals({ items }) });
+};
+
+test("PDF : une page pour une facture courte, plusieurs pour une longue", () => {
+  assert.equal(build(3).getNumberOfPages(), 1);
+  assert.ok(build(80).getNumberOfPages() > 1);
+});
+
+test("PDF : texte compatible avec les polices intégrées", () => {
+  assert.equal(pdfText("1\u202F250\u00A0000"), "1 250 000");
+  assert.equal(pdfText("M. Ɖɔgbe — Œuvre"), "M. Dogbe — Œuvre");
+  assert.equal(pdfText("Merci 🙂, à bientôt"), "Merci, à bientôt");
+});

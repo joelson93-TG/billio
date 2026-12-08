@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { doc, getDoc } from "firebase/firestore";
-import { db } from "@/firebase";
+import { requireActiveUser } from "@/lib/apiAuth";
+import { getAdminDb } from "@/lib/firebaseAdmin";
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
@@ -35,8 +35,8 @@ const DEFAULT_ESCALATION_KEYWORDS = [
 
 async function getAiConfig() {
   try {
-    const snap = await getDoc(doc(db, "settings", "ai_assistant"));
-    if (snap.exists()) {
+    const snap = await getAdminDb().collection("settings").doc("ai_assistant").get();
+    if (snap.exists) {
       const data = snap.data();
       return {
         enabled: data.enabled ?? true,
@@ -95,17 +95,17 @@ async function generateWithFallback({ systemPrompt, history, message }) {
 
 export async function POST(req) {
   try {
+    const { response: denied } = await requireActiveUser(req);
+    if (denied) return denied;
+
     if (!process.env.GEMINI_API_KEY) {
       console.error("[AI] GEMINI_API_KEY manquante");
-      return NextResponse.json({
-        escalate: false,
-        reply: "⚠️ Configuration manquante : GEMINI_API_KEY absente de .env.local",
-      });
+      return NextResponse.json({ escalate: true, reply: null });
     }
 
     const { message, history } = await req.json();
 
-    if (!message || typeof message !== "string" || !message.trim()) {
+    if (!message || typeof message !== "string" || !message.trim() || message.length > 2000) {
       return NextResponse.json({ error: "Message invalide" }, { status: 400 });
     }
 
@@ -127,10 +127,10 @@ export async function POST(req) {
     // 🛡️ Historique nettoyé : alternance stricte user ⇄ model, commence par user, finit par model
     const rawHistory = (history || [])
       .slice(-6)
-      .filter((m) => m.text && m.text.trim())
+      .filter((m) => typeof m?.text === "string" && m.text.trim())
       .map((m) => ({
         role: m.isAdmin || m.isAI ? "model" : "user",
-        parts: [{ text: m.text }],
+        parts: [{ text: m.text.slice(0, 2000) }],
       }));
 
     const cleanHistory = [];
@@ -156,12 +156,7 @@ export async function POST(req) {
     return NextResponse.json({ escalate: false, reply });
   } catch (error) {
     console.error("[AI] Erreur Gemini :", error);
-    // ⚙️ Mode debug : affiche l'erreur dans le chat.
-    // Une fois que tout fonctionne, remplace ce bloc par :
-    // return NextResponse.json({ escalate: true, reply: null });
-    return NextResponse.json({
-      escalate: false,
-      reply: `⚠️ Erreur Gemini : ${error?.message || error}`,
-    });
+    // En cas de panne, on passe la main à un conseiller sans exposer l'erreur
+    return NextResponse.json({ escalate: true, reply: null });
   }
 }

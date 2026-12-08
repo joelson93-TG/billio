@@ -4,9 +4,14 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { onAuthStateChanged } from "firebase/auth";
-import { collection, getDocs, query, orderBy, deleteDoc, doc, updateDoc } from "firebase/firestore";
+import { collection, getDocs, query, orderBy, doc, updateDoc } from "firebase/firestore";
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
+import {
+  STATUS, getStatus, isProforma as isProformaDoc, getNetAmount, getPaidAmount, getRemainingAmount,
+  canDelete, addPayment, nextInvoiceNumber, todayISO,
+} from "@/lib/invoice";
+import { saveInvoice, deleteInvoice, newInvoiceRef } from "@/lib/invoiceStore";
 
 const TOAST_DURATION = 4500;
 
@@ -134,11 +139,6 @@ function DeleteConfirmModal({ open, invoice, onConfirm, onCancel, isDeleting }) 
   );
 }
 
-function isInvoicePaid(status) {
-  const s = (status || "").toUpperCase().trim();
-  return s === "PAYÉ" || s === "PAYEE" || s === "PAID";
-}
-
 export default function InvoicesListPage() {
   const router = useRouter();
   const { isExpired } = useSubscription();
@@ -202,9 +202,9 @@ export default function InvoicesListPage() {
       return;
     }
 
-    if (isInvoicePaid(invoice.status)) {
+    if (!canDelete(invoice)) {
       showToast(
-        `La facture ${invoice.number} est déjà réglée et ne peut pas être supprimée. Contactez l'administrateur si nécessaire.`,
+        `La facture ${invoice.number} a reçu un paiement et ne peut pas être supprimée. Passez-la en « Annulée » si nécessaire.`,
         "warning",
         "Suppression refusée"
       );
@@ -218,7 +218,7 @@ export default function InvoicesListPage() {
     if (!deleteTarget) return;
     setIsDeleting(true);
     try {
-      await deleteDoc(doc(db, "users", currentUser.uid, "invoices", deleteTarget.id));
+      await deleteInvoice(currentUser.uid, deleteTarget);
       setInvoices((prev) => prev.filter((inv) => inv.id !== deleteTarget.id));
       showToast(`Le document ${deleteTarget.number} a été supprimé.`, "success");
     } catch (error) {
@@ -241,30 +241,29 @@ export default function InvoicesListPage() {
       return;
     }
 
-    if (confirm("Voulez-vous transformer ce proforma en facture définitive ?")) {
+    if (confirm("Créer une facture définitive à partir de ce proforma ? Le proforma sera conservé.")) {
       try {
-        const existingNumbers = new Set(invoices.map((inv) => inv.number));
-        let baseNum = invoice.number ? invoice.number.replace(/^PRO/i, "FAC") : `FAC-001`;
-        let newNumber = baseNum;
-        let counter = 1;
-
-        while (existingNumbers.has(newNumber)) {
-          const match = baseNum.match(/^(.*?)(\d+)$/);
-          if (match) {
-            const [, prefixPart, numPart] = match;
-            const incremented = (parseInt(numPart, 10) + counter).toString().padStart(numPart.length, "0");
-            newNumber = `${prefixPart}${incremented}`;
-          } else {
-            newNumber = `${baseNum}-${counter}`;
-          }
-          counter++;
-        }
-
-        const docRef = doc(db, "users", currentUser.uid, "invoices", invoice.id);
-        const updatedData = { type: "FACTURE", number: newNumber, status: "EN_ATTENTE" };
-        await updateDoc(docRef, updatedData);
-        setInvoices(invoices.map((inv) => inv.id === invoice.id ? { ...inv, ...updatedData } : inv));
-        showToast("Le proforma a été converti en facture avec succès !", "success");
+        const date = todayISO();
+        const number = nextInvoiceNumber("FACTURE", new Date(date).getFullYear(), invoices);
+        const ref = newInvoiceRef(currentUser.uid);
+        const { id: proformaId, convertedToId, convertedToNumber, ...source } = invoice;
+        const newInvoice = {
+          ...source,
+          type: "FACTURE", number, date, status: STATUS.PENDING,
+          payments: [], paymentDate: "", paymentMethod: "",
+          createdAt: new Date().toISOString(),
+          convertedFromNumber: invoice.number || "",
+        };
+        const link = { convertedToId: ref.id, convertedToNumber: number };
+        await saveInvoice(currentUser.uid, ref, newInvoice, {
+          isNew: true,
+          also: (tx) => tx.update(doc(db, "users", currentUser.uid, "invoices", proformaId), link),
+        });
+        setInvoices((prev) => [
+          { id: ref.id, ...newInvoice },
+          ...prev.map((inv) => (inv.id === proformaId ? { ...inv, ...link } : inv)),
+        ]);
+        showToast(`Facture ${number} créée à partir du proforma ${invoice.number}.`, "success");
       } catch (error) {
         console.error("Erreur lors de la conversion :", error);
         showToast("Une erreur est survenue lors de la conversion.", "error");
@@ -278,14 +277,11 @@ export default function InvoicesListPage() {
       router.push("/settings");
       return;
     }
-    const totalDu = Number(invoice.netAPayer || invoice.totalTtc || 0);
-    const paymentsList = invoice.payments || [];
-    const totalDejaPaye = paymentsList.reduce((acc, p) => acc + Number(p.amount || 0), 0);
-    const resteAPayer = Math.max(0, totalDu - totalDejaPaye);
+    const resteAPayer = getRemainingAmount(invoice);
     setSelectedInvoice(invoice);
     setPaymentAmountInput(resteAPayer);
     setPaymentMethodInput("Espèces");
-    setPaymentDateInput(new Date().toISOString().split("T")[0]);
+    setPaymentDateInput(todayISO());
     setPaymentNoteInput("");
     setShowPaymentModal(true);
   };
@@ -300,11 +296,6 @@ export default function InvoicesListPage() {
       return;
     }
 
-    const totalDu = Number(selectedInvoice.netAPayer || selectedInvoice.totalTtc || 0);
-    const paymentsList = selectedInvoice.payments || [];
-    const totalDejaPaye = paymentsList.reduce((acc, p) => acc + Number(p.amount || 0), 0);
-    const newTotalPaid = totalDejaPaye + amountPaid;
-
     const newPayment = {
       id: Date.now(),
       amount: amountPaid,
@@ -313,14 +304,13 @@ export default function InvoicesListPage() {
       note: paymentNoteInput,
     };
 
-    const updatedPayments = [...paymentsList, newPayment];
-    const newStatus = newTotalPaid >= totalDu ? "PAYÉ" : "PARTIEL";
+    const update = addPayment(selectedInvoice, newPayment);
 
     try {
       const docRef = doc(db, "users", currentUser.uid, "invoices", selectedInvoice.id);
-      await updateDoc(docRef, { payments: updatedPayments, status: newStatus });
+      await updateDoc(docRef, update);
       setInvoices(invoices.map((inv) =>
-        inv.id === selectedInvoice.id ? { ...inv, payments: updatedPayments, status: newStatus } : inv
+        inv.id === selectedInvoice.id ? { ...inv, ...update } : inv
       ));
       setShowPaymentModal(false);
       setSelectedInvoice(null);
@@ -331,23 +321,16 @@ export default function InvoicesListPage() {
     }
   };
 
-  const getStatusBadge = (status) => {
-    switch ((status || "").toUpperCase().trim()) {
-      case "PAYÉ":
-      case "PAYEE":
-        return <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-xs font-bold whitespace-nowrap">Payé</span>;
-      case "PARTIEL":
-      case "PARTIELLE":
-        return <span className="px-3 py-1 bg-orange-100 text-orange-700 rounded-full text-xs font-bold whitespace-nowrap">Partiel</span>;
-      case "EN_ATTENTE":
-        return <span className="px-3 py-1 bg-yellow-100 text-yellow-700 rounded-full text-xs font-bold whitespace-nowrap">En attente</span>;
-      case "RETARD":
-        return <span className="px-3 py-1 bg-red-100 text-red-700 rounded-full text-xs font-bold whitespace-nowrap">En retard</span>;
-      case "ANNULÉ":
-      case "ANNULEE":
-        return <span className="px-3 py-1 bg-gray-200 text-gray-700 rounded-full text-xs font-bold whitespace-nowrap">Annulé</span>;
-      default:
-        return <span className="px-3 py-1 bg-gray-100 text-gray-600 rounded-full text-xs font-bold whitespace-nowrap">{status || "En attente"}</span>;
+  const getStatusBadge = (invoice) => {
+    const badge = (label, color) => (
+      <span className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap ${color}`}>{label}</span>
+    );
+    if (isProformaDoc(invoice) && invoice.convertedToId) return badge("Convertie", "bg-gray-100 text-gray-600");
+    switch (getStatus(invoice)) {
+      case STATUS.PAID: return badge("Payée", "bg-green-100 text-green-700");
+      case STATUS.PARTIAL: return badge("Partielle", "bg-orange-100 text-orange-700");
+      case STATUS.CANCELLED: return badge("Annulée", "bg-gray-200 text-gray-700");
+      default: return badge("En attente", "bg-yellow-100 text-yellow-700");
     }
   };
 
@@ -365,10 +348,9 @@ export default function InvoicesListPage() {
     return true;
   });
 
-  const activeTotalDu = selectedInvoice ? Number(selectedInvoice.netAPayer || selectedInvoice.totalTtc || 0) : 0;
-  const activeTotalDejaPaye = selectedInvoice?.payments
-    ? selectedInvoice.payments.reduce((acc, p) => acc + Number(p.amount || 0), 0) : 0;
-  const activeResteAPayer = Math.max(0, activeTotalDu - activeTotalDejaPaye);
+  const activeTotalDu = selectedInvoice ? getNetAmount(selectedInvoice) : 0;
+  const activeTotalDejaPaye = selectedInvoice ? getPaidAmount(selectedInvoice) : 0;
+  const activeResteAPayer = selectedInvoice ? getRemainingAmount(selectedInvoice) : 0;
 
   if (isLoading) {
     return (
@@ -379,7 +361,7 @@ export default function InvoicesListPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 p-8 font-sans text-gray-900">
+    <div className="min-h-screen bg-gray-50 p-4 md:p-8 font-sans text-gray-900">
       <style>{`
         @keyframes toastIn { from { transform: translateY(12px) scale(0.98); opacity: 0; } to { transform: translateY(0) scale(1); opacity: 1; } }
         @keyframes toastProgress { from { width: 100%; } to { width: 0%; } }
@@ -464,27 +446,28 @@ export default function InvoicesListPage() {
 
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-left border-collapse">
-              <thead>
+            <table className="w-full text-left border-collapse max-md:block">
+              <thead className="max-md:hidden">
                 <tr className="bg-gray-50 border-b border-gray-200 text-gray-500 text-xs uppercase tracking-wider">
-                  <th className="p-4 font-semibold whitespace-nowrap">N° Document</th>
-                  <th className="p-4 font-semibold whitespace-nowrap">Date</th>
-                  <th className="p-4 font-semibold whitespace-nowrap">Client</th>
-                  <th className="p-4 font-semibold text-right whitespace-nowrap">Montant (FCFA)</th>
-                  <th className="p-4 font-semibold text-center whitespace-nowrap">Statut</th>
-                  <th className="p-4 font-semibold text-center whitespace-nowrap">Actions</th>
+                  <th className="px-3 py-4 font-semibold whitespace-nowrap">N° Document</th>
+                  <th className="px-3 py-4 font-semibold whitespace-nowrap">Date</th>
+                  <th className="px-3 py-4 font-semibold whitespace-nowrap">Client</th>
+                  <th className="px-3 py-4 font-semibold text-right whitespace-nowrap">Montant (FCFA)</th>
+                  <th className="px-3 py-4 font-semibold text-center whitespace-nowrap">Statut</th>
+                  <th className="px-3 py-4 font-semibold text-center whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody className="divide-y divide-gray-100 max-md:block">
                 {filteredInvoices.length > 0 ? (
                   filteredInvoices.map((invoice) => {
-                    const isProforma = invoice.type === "PROFORMA" || (invoice.number && invoice.number.toUpperCase().startsWith("PRO"));
-                    const isPaid = isInvoicePaid(invoice.status);
+                    const isProforma = isProformaDoc(invoice);
+                    const isDue = getRemainingAmount(invoice) > 0;
+                    const isLocked = !canDelete(invoice);
 
                     return (
-                      <tr key={invoice.id} className="hover:bg-gray-50 transition-colors">
-                        <td className="p-4 text-sm font-bold text-gray-900 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
+                      <tr key={invoice.id} className="hover:bg-gray-50 transition-colors max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-center max-md:gap-x-3 max-md:gap-y-1.5 max-md:p-4">
+                        <td className="px-3 py-4 max-md:p-0 max-md:order-1 text-sm font-bold text-gray-900 whitespace-nowrap">
+                          <div className="flex items-center gap-2 flex-wrap">
                             {invoice.number}
                             {isProforma && (
                               <span className="px-2 py-0.5 bg-purple-100 text-purple-700 rounded text-[10px] uppercase font-extrabold tracking-wider whitespace-nowrap">
@@ -493,22 +476,22 @@ export default function InvoicesListPage() {
                             )}
                           </div>
                         </td>
-                        <td className="p-4 text-sm text-gray-600 whitespace-nowrap">
+                        <td className="px-3 py-4 max-md:p-0 max-md:order-5 max-md:col-span-2 max-md:text-xs text-sm text-gray-600 whitespace-nowrap">
                           {new Date(invoice.date).toLocaleDateString("fr-FR")}
                         </td>
-                        <td className="p-4 text-sm font-medium text-gray-800 whitespace-nowrap">
+                        <td className="px-3 py-4 max-md:p-0 max-md:order-3 max-md:truncate max-md:whitespace-nowrap text-sm font-medium text-gray-800">
                           {invoice.clientName}
                         </td>
-                        <td className="p-4 text-sm font-bold text-gray-900 text-right whitespace-nowrap">
-                          {Number(invoice.netAPayer || invoice.totalTtc || 0).toLocaleString("fr-FR")}
+                        <td className="px-3 py-4 max-md:p-0 max-md:order-2 text-sm font-bold text-gray-900 text-right whitespace-nowrap">
+                          {getNetAmount(invoice).toLocaleString("fr-FR")}<span className="md:hidden"> F</span>
                         </td>
-                        <td className="p-4 text-center whitespace-nowrap">
-                          {getStatusBadge(invoice.status)}
+                        <td className="px-3 py-4 max-md:p-0 max-md:order-4 max-md:text-right text-center whitespace-nowrap">
+                          {getStatusBadge(invoice)}
                         </td>
-                        <td className="p-4 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-3 flex-nowrap">
+                        <td className="px-3 py-4 max-md:p-0 max-md:pt-2 max-md:order-6 max-md:col-span-2 text-center whitespace-nowrap">
+                          <div className="flex items-center justify-center max-md:justify-between gap-3 flex-nowrap">
 
-                            {isProforma ? (
+                            {isProforma && !invoice.convertedToId ? (
                               <button
                                 onClick={() => handleConvertToInvoice(invoice)}
                                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-colors whitespace-nowrap ${
@@ -518,7 +501,7 @@ export default function InvoicesListPage() {
                               >
                                 Convertir
                               </button>
-                            ) : !isPaid ? (
+                            ) : isDue ? (
                               <button
                                 onClick={() => openPaymentModal(invoice)}
                                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-colors whitespace-nowrap ${
@@ -528,7 +511,7 @@ export default function InvoicesListPage() {
                                 Encaisser
                               </button>
                             ) : (
-                              <div className="px-3 py-1.5 opacity-0 pointer-events-none text-xs select-none whitespace-nowrap">
+                              <div className="px-3 py-1.5 opacity-0 pointer-events-none text-xs select-none whitespace-nowrap max-md:hidden">
                                 Encaisser
                               </div>
                             )}
@@ -540,10 +523,10 @@ export default function InvoicesListPage() {
                               Voir / Éditer
                             </Link>
 
-                            {isPaid ? (
+                            {isLocked ? (
                               <span
                                 className="text-sm font-semibold whitespace-nowrap text-gray-300 cursor-not-allowed select-none"
-                                title="Impossible de supprimer une facture réglée"
+                                title="Impossible de supprimer une facture ayant reçu un paiement"
                               >
                                 🔒 Supprimer
                               </span>
@@ -565,8 +548,8 @@ export default function InvoicesListPage() {
                     );
                   })
                 ) : (
-                  <tr>
-                    <td colSpan="6" className="p-8 text-center text-gray-500">
+                  <tr className="max-md:block">
+                    <td colSpan="6" className="p-8 text-center text-gray-500 max-md:block">
                       Aucun document trouvé.
                     </td>
                   </tr>

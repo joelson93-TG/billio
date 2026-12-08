@@ -53,7 +53,7 @@ export async function GET(req) {
   // ✅ Vérification sécurité
   const authHeader = req.headers.get("authorization");
   if (
-    CRON_SECRET &&
+    !CRON_SECRET ||
     authHeader !== `Bearer ${CRON_SECRET}`
   ) {
     return NextResponse.json(

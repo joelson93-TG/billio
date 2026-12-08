@@ -7,6 +7,7 @@ import {
   query, orderBy, onSnapshot, serverTimestamp, increment
 } from "firebase/firestore";
 import { db, auth } from "@/firebase";
+import { authedPost } from "@/lib/authedFetch";
 import { onAuthStateChanged } from "firebase/auth";
 import { FaWhatsapp, FaFacebookF, FaTiktok, FaGlobe, FaComments, FaTimes, FaPaperPlane, FaRobot } from "react-icons/fa";
 
@@ -81,11 +82,11 @@ function ChatBubble() {
       const aiEnabled = chatDocSnap.exists() ? chatDocSnap.data().aiEnabled !== false : true;
       if (!aiEnabled) { setIsAiTyping(false); return; }
 
-      const res = await fetch("/api/chat/ai-reply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: userMessage, history: messagesRef.current }),
+      const res = await authedPost("/api/chat/ai-reply", {
+        message: userMessage,
+        history: messagesRef.current.slice(-6),
       });
+      if (!res.ok) throw new Error(`Assistant indisponible (${res.status})`);
       const data = await res.json();
 
       if (data.escalate) {

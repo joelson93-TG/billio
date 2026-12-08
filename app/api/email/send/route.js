@@ -1,9 +1,13 @@
 // app/api/email/send/route.js
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/apiAuth";
 import { sendReminderEmail } from "@/lib/email";
 
 export async function POST(request) {
   try {
+    const { response: denied } = await requireAdmin(request);
+    if (denied) return denied;
+
     const { to, companyName, status, daysLeft } = await request.json();
 
     if (!to) {

@@ -5,10 +5,14 @@
  * de secours (fallback email) fonctionne bien lui aussi.
  */
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/apiAuth";
 import { sendReminderEmail } from "@/lib/email";
 
 export async function POST(request) {
   try {
+    const { response: denied } = await requireAdmin(request);
+    if (denied) return denied;
+
     const { email } = await request.json();
 
     if (!email || !email.includes("@")) {

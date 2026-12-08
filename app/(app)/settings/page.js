@@ -62,6 +62,9 @@ export default function SettingsPage() {
     plan: null,
   });
 
+  // Le serveur refuse un montant inférieur au tarif : on attend le tarif réel avant de payer
+  const [isPricingReady, setIsPricingReady] = useState(false);
+
   const previousEndDateRef = useRef(null);
   const previousPlanRef = useRef(null);
 
@@ -100,6 +103,7 @@ export default function SettingsPage() {
           yearly: Number(data.yearly) || 50000,
         });
       }
+      setIsPricingReady(true);
     });
 
     if (!document.getElementById("fedapay-checkout-script")) {
@@ -284,7 +288,7 @@ export default function SettingsPage() {
   };
 
   const handlePaymentClick = (plan) => {
-    if (typeof window === "undefined" || !window.FedaPay) {
+    if (typeof window === "undefined" || !window.FedaPay || !isPricingReady) {
       alert(
         "Le module de paiement est en cours de chargement. Veuillez patienter quelques secondes et réessayer."
       );

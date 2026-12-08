@@ -10,6 +10,7 @@ import {
   ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject
 } from "firebase/storage";
 import { auth, db, storage } from "@/firebase";
+import { authedPost } from "@/lib/authedFetch";
 import {
   ResponsiveContainer, PieChart, Pie, Cell, Tooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid
@@ -597,9 +598,9 @@ export default function AdminDashboardPage() {
     try {
       let res;
       if (channel === "whatsapp") {
-        res = await fetch("/api/whatsapp/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ to: user.phone, message: messageContent }) });
+        res = await authedPost("/api/whatsapp/send", { to: user.phone, message: messageContent });
       } else {
-        res = await fetch("/api/email/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ to: user.email, companyName: user.companyName, status: user.status, daysLeft: user.daysLeft }) });
+        res = await authedPost("/api/email/send", { to: user.email, companyName: user.companyName, status: user.status, daysLeft: user.daysLeft });
       }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
@@ -649,7 +650,7 @@ export default function AdminDashboardPage() {
     try {
       if (whatsappTargets.length >= 2) {
         const messages = whatsappTargets.map((u) => ({ to: u.phone, message: buildReminderMessage(u) }));
-        const res = await fetch("/api/whatsapp/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages, delayMin: 3, delayMax: 8 }) });
+        const res = await authedPost("/api/whatsapp/bulk", { messages, delayMin: 3, delayMax: 8 });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
 
@@ -674,7 +675,7 @@ export default function AdminDashboardPage() {
 
       for (const u of emailTargets) {
         try {
-          const res = await fetch("/api/email/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ to: u.email, companyName: u.companyName, status: u.status, daysLeft: u.daysLeft }) });
+          const res = await authedPost("/api/email/send", { to: u.email, companyName: u.companyName, status: u.status, daysLeft: u.daysLeft });
           const success = res.ok;
           if (success) await updateDoc(doc(db, "users", u.uid), { lastReminderSentAt: serverTimestamp(), lastReminderChannel: "email" });
           await logNotification({
@@ -707,7 +708,7 @@ export default function AdminDashboardPage() {
   const handleTestAfrimsg = async (e) => {
     e.preventDefault(); setIsTestingAfrimsg(true); setAfrimsgTestResult(null);
     try {
-      const res = await fetch("/api/whatsapp/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: testPhoneNumber }) });
+      const res = await authedPost("/api/whatsapp/test", { phone: testPhoneNumber });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Erreur inconnue");
       setAfrimsgTestResult({ success: true, message: data.message });
@@ -722,7 +723,7 @@ export default function AdminDashboardPage() {
   const handleTestEmail = async (e) => {
     e.preventDefault(); setIsTestingEmail(true); setEmailTestResult(null);
     try {
-      const res = await fetch("/api/email/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: testEmailAddress }) });
+      const res = await authedPost("/api/email/test", { email: testEmailAddress });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Erreur inconnue");
       setEmailTestResult({ success: true, message: data.message });

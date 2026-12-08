@@ -1,9 +1,13 @@
 // app/api/whatsapp/bulk/route.js
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/apiAuth";
 import { sendBulkViaApi } from "@/lib/afrimsg";
 
 export async function POST(request) {
   try {
+    const { response: denied } = await requireAdmin(request);
+    if (denied) return denied;
+
     const { messages, delayMin = 3, delayMax = 8 } = await request.json();
 
     if (!Array.isArray(messages) || messages.length < 2 || messages.length > 500) {

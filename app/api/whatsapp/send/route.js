@@ -1,5 +1,6 @@
 // app/api/whatsapp/send/route.js
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/apiAuth";
 import { sendWhatsAppMessage } from "@/lib/afrimsg";
 
 const ERROR_MESSAGES = {
@@ -12,6 +13,9 @@ const ERROR_MESSAGES = {
 
 export async function POST(request) {
   try {
+    const { response: denied } = await requireAdmin(request);
+    if (denied) return denied;
+
     const { to, message, mediaUrl, mediaType, deviceId } = await request.json();
 
     if (!to || !message) {

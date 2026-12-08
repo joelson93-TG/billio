@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/apiAuth";
 
 const AFRIMSG_BASE_URL = process.env.AFRIMSG_BASE_URL;
 const AFRIMSG_API_KEY = process.env.AFRIMSG_API_KEY;
@@ -17,6 +18,9 @@ const ERROR_MESSAGES = {
  */
 export async function POST(request) {
   try {
+    const { response: denied } = await requireAdmin(request);
+    if (denied) return denied;
+
     if (!AFRIMSG_API_KEY || !AFRIMSG_BASE_URL) {
       return NextResponse.json(
         { error: "Configuration AfriMsg manquante côté serveur" },

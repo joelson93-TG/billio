@@ -4,82 +4,20 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { onAuthStateChanged } from "firebase/auth";
-import { doc, getDoc, updateDoc, deleteDoc, collection, getDocs } from "firebase/firestore";
+import { doc, getDoc, collection, getDocs } from "firebase/firestore";
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
+import {
+  STATUS, DEFAULT_TVA_RATE, DEFAULT_RSPS_RATE, computeTotals, lineAmount, numberToWords, getStatus,
+  getPaymentEntries, canDelete, resolvePayments, todayISO,
+} from "@/lib/invoice";
+import { saveInvoice, deleteInvoice, DuplicateNumberError } from "@/lib/invoiceStore";
+import { createInvoicePdf } from "@/lib/invoicePdf";
 
 // ─── Utilitaires ──────────────────────────────────────────────────────────────
 
-function numberToWords(num) {
-  if (num === null || num === undefined || isNaN(num)) return "0 (0) Franc CFA";
-  if (num === 0) return "Zéro (0) Franc CFA";
-  const units = ["", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf"];
-  const teens = ["dix", "onze", "douze", "treize", "quatorze", "quinze", "seize", "dix-sept", "dix-huit", "dix-neuf"];
-  const tens = ["", "dix", "vingt", "trente", "quarante", "cinquante", "soixante", "soixante-dix", "quatre-vingt", "quatre-vingt-dix"];
-  function convertLessThanThousand(n) {
-    let str = "";
-    if (n >= 100) {
-      const hundred = Math.floor(n / 100);
-      if (hundred === 1) str += "cent ";
-      else str += units[hundred] + " cent" + (n % 100 === 0 && hundred > 1 ? "s " : " ");
-      n %= 100;
-    }
-    if (n >= 20) {
-      const ten = Math.floor(n / 10);
-      const unit = n % 10;
-      if (ten === 7 || ten === 9) {
-        str += tens[ten - 1] + (unit === 1 ? (ten === 7 ? " et onze" : "-onze") : "-" + teens[unit]);
-      } else if (ten === 8) {
-        str += "quatre-vingt" + (unit === 0 ? "s" : "-" + units[unit]);
-      } else {
-        str += tens[ten] + (unit === 1 ? " et un" : unit > 0 ? "-" + units[unit] : "");
-      }
-    } else if (n >= 10) {
-      str += teens[n - 10];
-    } else if (n > 0) {
-      str += units[n];
-    }
-    return str.trim();
-  }
-  function convert(n) {
-    if (n === 0) return "zéro";
-    let result = "";
-    if (Math.floor(n / 1000000000) > 0) {
-      const billions = Math.floor(n / 1000000000);
-      result += (billions === 1 ? "un milliard" : convertLessThanThousand(billions) + " milliards") + " ";
-      n %= 1000000000;
-    }
-    if (Math.floor(n / 1000000) > 0) {
-      const millions = Math.floor(n / 1000000);
-      result += (millions === 1 ? "un million" : convertLessThanThousand(millions) + " millions") + " ";
-      n %= 1000000;
-    }
-    if (Math.floor(n / 1000) > 0) {
-      const thousands = Math.floor(n / 1000);
-      result += (thousands === 1 ? "mille" : convertLessThanThousand(thousands) + " mille") + " ";
-      n %= 1000;
-    }
-    if (n > 0) result += convertLessThanThousand(n);
-    return result.trim();
-  }
-  const words = convert(num);
-  const capitalizedWords = words.charAt(0).toUpperCase() + words.slice(1);
-  const formattedNumber = num.toLocaleString("fr-FR");
-  return `${capitalizedWords} (${formattedNumber}) Francs CFA`;
-}
-
-const STATUS = { PENDING: "EN_ATTENTE", PAID: "PAYEE", PARTIAL: "PARTIELLE", CANCELLED: "ANNULEE" };
-
-function normalizeStatus(status) {
-  const s = (status || "").toUpperCase();
-  return s === "PAYÉ" ? STATUS.PAID : s === "ANNULÉ" ? STATUS.CANCELLED : s;
-}
-function isPaidOrPartial(status) {
-  const s = normalizeStatus(status);
-  return s === STATUS.PAID || s === STATUS.PARTIAL;
-}
 function getStatusBadge(status) {
-  switch (normalizeStatus(status)) {
+  switch (status) {
     case STATUS.PAID: return { label: "🟢 Payée", style: "bg-green-100 text-green-700" };
     case STATUS.PARTIAL: return { label: "🟠 Partielle", style: "bg-orange-100 text-orange-700" };
     case STATUS.CANCELLED: return { label: "🔴 Annulée", style: "bg-red-100 text-red-700" };
@@ -326,14 +264,38 @@ export default function InvoiceDetailOrEditPage() {
   const [mainOeuvre, setMainOeuvre] = useState(0);
   const [remise, setRemise] = useState(0);
   const [applyTva, setApplyTva] = useState(false);
-  const [tvaRate, setTvaRate] = useState(18);
+  const [tvaRate, setTvaRate] = useState(DEFAULT_TVA_RATE);
   const [applyRsps, setApplyRsps] = useState(false);
-  const [rspsRate, setRspsRate] = useState(1);
+  const [rspsRate, setRspsRate] = useState(DEFAULT_RSPS_RATE);
   const [printOption, setPrintOption] = useState("1");
+  const [payments, setPayments] = useState([]);
+  const [amountReceived, setAmountReceived] = useState("");
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
 
   const showToast = useCallback((message, type = "success", title) => {
     setToast({ message, type, title });
+  }, []);
+
+  const resetForm = useCallback((data, companyPrintOption) => {
+    setInvoiceType(data.type || "FACTURE");
+    setInvoiceNumber(data.number || "");
+    setInvoiceDate(data.date || "");
+    setInvoiceStatus(getStatus(data));
+    setPayments(getPaymentEntries(data));
+    setAmountReceived("");
+    setPaymentDate(todayISO());
+    setPaymentMethod(data.paymentMethod || "Espèces");
+    setSelectedClientId(data.clientId || "");
+    setInvoiceTitle(data.title || "");
+    setNotes(data.notes || "");
+    setItems((data.items || []).map((item) => ({ ...item, id: item.id ?? generateItemId() })));
+    setMainOeuvre(data.mainOeuvre || 0);
+    setRemise(data.remise || 0);
+    setApplyTva(data.hasTva ?? false);
+    setTvaRate(data.tvaRate ?? DEFAULT_TVA_RATE);
+    setApplyRsps(data.applyRsps ?? data.hasRsps ?? false);
+    setRspsRate(data.rspsRate ?? DEFAULT_RSPS_RATE);
+    setPrintOption(data.printOption || companyPrintOption || "1");
   }, []);
 
   useEffect(() => {
@@ -351,23 +313,7 @@ export default function InvoiceDetailOrEditPage() {
         if (docSnap.exists()) {
           const data = docSnap.data();
           setInvoice({ id: docSnap.id, ...data });
-          setInvoiceType(data.type || "FACTURE");
-          setInvoiceNumber(data.number || "");
-          setInvoiceDate(data.date || "");
-          setInvoiceStatus(normalizeStatus(data.status) || STATUS.PENDING);
-          setPaymentDate(data.paymentDate || new Date().toISOString().split("T")[0]);
-          setPaymentMethod(data.paymentMethod || "Espèces");
-          setSelectedClientId(data.clientId || "");
-          setInvoiceTitle(data.title || "");
-          setNotes(data.notes || "");
-          setItems((data.items || []).map((item) => ({ ...item, id: item.id ?? generateItemId() })));
-          setMainOeuvre(data.mainOeuvre || 0);
-          setRemise(data.remise || 0);
-          setApplyTva(data.hasTva ?? false);
-          setTvaRate(data.tvaRate ?? 18);
-          setApplyRsps(data.applyRsps ?? false);
-          setRspsRate(data.rspsRate || 1);
-          setPrintOption(data.printOption || compData.printOption || "1");
+          resetForm(data, compData.printOption);
         } else { router.push("/factures"); }
       } catch (error) {
         console.error("Erreur :", error);
@@ -375,15 +321,11 @@ export default function InvoiceDetailOrEditPage() {
       } finally { setIsLoading(false); }
     });
     return () => unsubscribe();
-  }, [id, router, showToast]);
+  }, [id, router, showToast, resetForm]);
 
-  const totalAchat = items.reduce((acc, item) => acc + (Number(item.quantity) * Number(item.unitPrice) || 0), 0);
-  const montantRemise = Number(remise) || 0;
-  const totalHorsTaxe = Math.max(0, totalAchat + Number(mainOeuvre) - montantRemise);
-  const tvaAmount = applyTva ? Math.round(totalHorsTaxe * (Number(tvaRate) / 100)) : 0;
-  const totalTtc = totalHorsTaxe + tvaAmount;
-  const rspsAmount = applyRsps ? Math.round(totalHorsTaxe * (Number(rspsRate) / 100)) : 0;
-  const netAPayer = totalTtc - rspsAmount;
+  const totals = computeTotals({ items, mainOeuvre, remise, applyTva, tvaRate, applyRsps, rspsRate });
+  const { totalAchat, remise: montantRemise, totalHorsTaxe, tvaAmount, totalTtc, rspsAmount, netAPayer } = totals;
+  const receivedSoFar = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
 
   const handleAddItem = () => setItems([...items, { id: generateItemId(), description: "", quantity: 1, unitPrice: 0 }]);
   const handleRemoveItem = (itemId) => items.length > 1 && setItems(items.filter((i) => i.id !== itemId));
@@ -400,24 +342,32 @@ export default function InvoiceDetailOrEditPage() {
     setIsEditing(true);
   };
 
+  const handleCancelEdit = () => {
+    resetForm(invoice, company.printOption);
+    setIsEditing(false);
+  };
+
   const handleUpdate = async (e) => {
     e.preventDefault();
     if (isExpired) {
       showToast("Abonnement expiré. Enregistrement impossible.", "error");
       return;
     }
+    if (Number(remise) > totalAchat + totals.mainOeuvre) {
+      showToast("La remise dépasse le total.", "error");
+      return;
+    }
     setIsSaving(true);
     const selectedCustomer = customers.find((c) => c.id === selectedClientId);
     try {
       const docRef = doc(db, "users", currentUser.uid, "invoices", id);
-      const normalizedStatus = normalizeStatus(invoiceStatus);
-      const paidOrPartial = isPaidOrPartial(normalizedStatus);
+      const payment = invoiceType === "PROFORMA"
+        ? { status: invoiceStatus === STATUS.CANCELLED ? STATUS.CANCELLED : STATUS.PENDING, payments: [], paymentDate: "", paymentMethod: "" }
+        : resolvePayments({ status: invoiceStatus, payments, net: netAPayer, date: paymentDate, method: paymentMethod, amountReceived });
       const updatedData = {
         type: invoiceType, number: invoiceNumber, title: invoiceTitle.trim(),
         notes: notes.trim(),
-        status: normalizedStatus,
-        paymentDate: paidOrPartial ? paymentDate : "",
-        paymentMethod: paidOrPartial ? paymentMethod : "",
+        ...payment,
         clientId: selectedClientId,
         clientName: selectedCustomer?.name || selectedCustomer?.businessName || invoice.clientName,
         clientNif: selectedCustomer?.taxId || selectedCustomer?.nif || "",
@@ -425,23 +375,29 @@ export default function InvoiceDetailOrEditPage() {
         clientAddress: selectedCustomer?.address || "",
         clientPhone: selectedCustomer?.phone || "",
         clientEmail: selectedCustomer?.email || "",
-        date: invoiceDate, items, mainOeuvre: Number(mainOeuvre), remise: montantRemise,
-        totalAchat, totalHorsTaxe, tvaAmount, tvaRate: Number(tvaRate), totalTtc,
-        hasTva: applyTva, applyRsps, rspsRate: Number(rspsRate), rspsAmount, netAPayer, printOption,
+        date: invoiceDate, items, mainOeuvre: totals.mainOeuvre, remise: montantRemise,
+        totalBrut: totalAchat, totalAchat, totalHt: totalHorsTaxe, totalHorsTaxe, tvaAmount, tvaRate: Number(tvaRate), totalTtc,
+        hasTva: applyTva, applyRsps, hasRsps: applyRsps, rspsRate: Number(rspsRate), rspsAmount, netAPayer, printOption,
       };
-      await updateDoc(docRef, updatedData);
-      setInvoice({ id, ...updatedData });
+      await saveInvoice(currentUser.uid, docRef, updatedData, { previousNumber: invoice.number });
+      const saved = { ...invoice, ...updatedData };
+      setInvoice(saved);
+      resetForm(saved, company.printOption);
       setIsEditing(false);
       showToast("Le document a été mis à jour.", "success");
     } catch (error) {
       console.error(error);
-      showToast("La mise à jour a échoué. Réessayez.", "error");
+      showToast(error instanceof DuplicateNumberError ? error.message : "La mise à jour a échoué. Réessayez.", "error");
     } finally { setIsSaving(false); }
   };
 
   const handleDeleteClick = () => {
     if (isExpired) {
       showToast("Abonnement expiré. Suppression impossible.", "error");
+      return;
+    }
+    if (!canDelete(invoice)) {
+      showToast("Cette facture a reçu un paiement : passez-la en « Annulée » au lieu de la supprimer.", "error");
       return;
     }
     setConfirmingDelete(true);
@@ -451,7 +407,7 @@ export default function InvoiceDetailOrEditPage() {
     if (isExpired) return;
     setIsDeleting(true);
     try {
-      await deleteDoc(doc(db, "users", currentUser.uid, "invoices", id));
+      await deleteInvoice(currentUser.uid, invoice);
       router.push("/factures");
     } catch (error) {
       console.error(error);
@@ -464,36 +420,46 @@ export default function InvoiceDetailOrEditPage() {
   const docLabel = invoice?.type === "PROFORMA" ? "Proforma" : "Facture";
   const pdfFilename = `${docLabel}_${invoice?.number || ""}.pdf`;
 
-  const pdfOptions = useMemo(() => ({
-    margin: 0, filename: pdfFilename,
-    image: { type: "jpeg", quality: 0.98 },
-    html2canvas: { scale: 2, useCORS: true, letterRendering: true },
-    jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-    pagebreak: { mode: ["css", "legacy"] },
-  }), [pdfFilename]);
+  const buildPdf = () => {
+    const client = customers.find((c) => c.id === invoice.clientId);
+    const paid = getStatus(invoice) === STATUS.PAID;
+    return createInvoicePdf({
+      isProforma: invoice.type === "PROFORMA",
+      number: invoice.number, date: invoice.date, title: invoice.title, notes: invoice.notes,
+      client: {
+        name: invoice.clientName,
+        nif: invoice.clientNif || invoice.taxId || client?.taxId || client?.nif,
+        address: invoice.clientAddress || client?.address,
+        phone: invoice.clientPhone || client?.phone,
+      },
+      items: invoice.items || [], totals, applyTva, tvaRate, applyRsps, rspsRate,
+      paymentText: paid
+        ? `Réglé par ${invoice.paymentMethod || "Espèces"}${invoice.paymentDate ? ` le ${new Date(invoice.paymentDate).toLocaleDateString("fr-FR")}` : ""}`
+        : "",
+      printOption: printOption || invoice.printOption || "1",
+      company,
+    });
+  };
 
-  const getPdfBlob = useCallback(async () => {
-    const element = document.getElementById("invoice-printable-container");
-    if (typeof window === "undefined" || !window.html2pdf || !element) return null;
-    return await window.html2pdf().set(pdfOptions).from(element).outputPdf("blob");
-  }, [pdfOptions]);
+  const getPdfBlob = async () => (await buildPdf()).output("blob");
 
-  const handlePrint = async () => {
-    const originalTitle = document.title;
-    document.title = `${docLabel}_${invoice.number}_${invoice.clientName || "Client"}`;
+  const handleDownloadPdf = async () => {
+    setIsGeneratingPdf(true);
     try {
-      const element = document.getElementById("invoice-printable-container");
-      if (typeof window !== "undefined" && window.html2pdf && element) {
-        setIsGeneratingPdf(true);
-        await window.html2pdf().from(element).set(pdfOptions).save();
-        setIsGeneratingPdf(false);
-      } else { window.print(); }
+      (await buildPdf()).save(pdfFilename);
     } catch (error) {
       console.error("Erreur PDF:", error);
-      showToast("Erreur PDF. Impression standard utilisée.", "error");
+      showToast("Impossible de créer le PDF. Utilisez « Imprimer ».", "error");
+    } finally {
       setIsGeneratingPdf(false);
-      window.print();
-    } finally { setTimeout(() => { document.title = originalTitle; }, 1000); }
+    }
+  };
+
+  const handlePrint = () => {
+    const originalTitle = document.title;
+    document.title = `${docLabel}_${invoice.number}_${invoice.clientName || "Client"}`;
+    window.print();
+    setTimeout(() => { document.title = originalTitle; }, 1000);
   };
 
   const handleOpenShare = () => {
@@ -510,10 +476,11 @@ export default function InvoiceDetailOrEditPage() {
 
   const brandColor = company.primaryColor || "#2563eb";
   const stampSignatureUrl = company.stampSignatureUrl || "";
-  const montantArrete = applyRsps ? netAPayer : totalTtc;
-  const currentStatusBadge = getStatusBadge(invoice.status);
+  const montantArrete = netAPayer;
+  const savedStatus = getStatus(invoice);
+  const currentStatusBadge = getStatusBadge(savedStatus);
   const isProforma = invoice.type === "PROFORMA";
-  const invoicePaidOrPartial = isPaidOrPartial(invoice.status);
+  const savedPayments = getPaymentEntries(invoice);
   const activePrintOption = printOption || invoice.printOption || "1";
 
   const shareSubject = `${docLabel} N° ${invoice.number} - ${company.companyName || ""}`.trim();
@@ -526,7 +493,7 @@ export default function InvoiceDetailOrEditPage() {
   const watermarkStyle = { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", opacity: 0.08, userSelect: "none", zIndex: 0 };
   const watermarkImgStyle = { width: "60%", maxWidth: "320px", objectFit: "contain", filter: "grayscale(100%)" };
 
-  const paymentInfoNode = invoicePaidOrPartial && normalizeStatus(invoice.status) === STATUS.PAID ? (
+  const paymentInfoNode = savedStatus === STATUS.PAID ? (
     <p className="border border-green-500 text-green-700 px-2 py-1 rounded inline-block font-bold text-[9px] print:text-[8px]">
       ✓ Réglé par {invoice.paymentMethod || "Espèces"} le{" "}
       {invoice.paymentDate ? new Date(invoice.paymentDate).toLocaleDateString("fr-FR") : new Date().toLocaleDateString("fr-FR")}
@@ -559,12 +526,11 @@ export default function InvoiceDetailOrEditPage() {
           .header-option2 { display: flex !important; flex-direction: row !important; justify-content: space-between !important; align-items: flex-start !important; border-bottom: 2px solid ${brandColor} !important; padding-bottom: 4px !important; margin-bottom: 4px !important; position: relative !important; z-index: 10 !important; gap: 12px !important; flex-wrap: nowrap !important; width: 100% !important; }
           .header-option2-left { display: flex !important; flex-direction: row !important; align-items: center !important; gap: 8px !important; flex: 0 0 auto !important; min-width: 0 !important; }
           .header-option2-right { text-align: left !important; flex: 1 1 auto !important; padding-left: 12px !important; min-width: 0 !important; max-width: 240px !important; margin-left: auto !important; }
-          .logo-img-option2 { height: 75px !important; width: auto !important; max-width: 150px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
+          .logo-img-option2 { height: 80px !important; width: auto !important; max-width: 150px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
           .header-grid-option1 { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 14px !important; border-bottom: 1px solid #1f2937 !important; padding-bottom: 1mm !important; margin-bottom: 0 !important; position: relative !important; z-index: 10 !important; align-items: center !important; }
-          .logo-container-option1 { display: flex !important; align-items: center !important; justify-content: center !important; height: 150px !important; width: 100% !important; overflow: hidden !important; flex-shrink: 0 !important; }
-          .logo-img-option1 { height: 150px !important; width: auto !important; max-width: 300px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
+          .logo-container-option1 { display: flex !important; align-items: center !important; justify-content: center !important; height: 210px !important; width: 100% !important; overflow: hidden !important; flex-shrink: 0 !important; }
+          .logo-img-option1 { height: 210px !important; width: auto !important; max-width: 420px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
 
-          /* ⚠️ FIX : plus de margin-top:auto / flex-stretch (créait un espace géant + page 2 blanche) */
           .invoice-signature-wrapper { margin-top: 8mm !important; }
           .invoice-signature { margin-bottom: 3mm !important; }
           .invoice-footer { margin-top: 2mm !important; padding-bottom: 1mm !important; }
@@ -615,13 +581,20 @@ export default function InvoiceDetailOrEditPage() {
               </button>
 
               <button
-                onClick={handlePrint}
+                onClick={handleDownloadPdf}
                 disabled={isGeneratingPdf}
                 className="flex-1 md:flex-none px-3 md:px-4 py-2 text-white rounded-xl text-sm font-medium shadow-md flex items-center justify-center gap-2 disabled:opacity-60"
                 style={{ backgroundColor: brandColor }}
               >
                 {isGeneratingPdf && <span className="inline-block h-4 w-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />}
-                {isGeneratingPdf ? "Génération..." : "PDF / Imprimer"}
+                {isGeneratingPdf ? "Génération..." : "Télécharger PDF"}
+              </button>
+
+              <button
+                onClick={handlePrint}
+                className="flex-1 md:flex-none px-3 md:px-4 py-2 rounded-xl text-sm font-medium bg-gray-100 hover:bg-gray-200 text-gray-700"
+              >
+                Imprimer
               </button>
 
               <button
@@ -665,7 +638,7 @@ export default function InvoiceDetailOrEditPage() {
             </>
           ) : (
             <button
-              onClick={() => setIsEditing(false)}
+              onClick={handleCancelEdit}
               className="w-full md:w-auto px-4 py-2 bg-gray-200 hover:bg-gray-300 rounded-xl text-sm font-medium transition-colors"
             >
               Annuler
@@ -674,13 +647,17 @@ export default function InvoiceDetailOrEditPage() {
         </div>
       </header>
 
-      {!isEditing && invoicePaidOrPartial && (
-        <div className="print-hidden max-w-3xl mx-4 md:mx-auto mt-4 bg-green-50 border border-green-200 text-green-800 px-4 py-3 rounded-xl flex items-center justify-between text-sm shadow-sm">
-          <div>
-            <span className="font-bold">Facture réglée</span> le{" "}
-            {invoice.paymentDate ? new Date(invoice.paymentDate).toLocaleDateString("fr-FR") : new Date().toLocaleDateString("fr-FR")}{" "}
-            via <span className="font-semibold">{invoice.paymentMethod || "Espèces"}</span>.
-          </div>
+      {!isEditing && savedPayments.length > 0 && (
+        <div className="print-hidden max-w-3xl mx-4 md:mx-auto mt-4 bg-green-50 border border-green-200 text-green-800 px-4 py-3 rounded-xl text-sm shadow-sm">
+          <p className="font-bold mb-1">Encaissements</p>
+          <ul className="space-y-0.5">
+            {savedPayments.map((p, index) => (
+              <li key={p.id ?? index} className="flex justify-between gap-3">
+                <span>{p.date ? new Date(p.date).toLocaleDateString("fr-FR") : "—"} · {p.method || "Espèces"}</span>
+                <span className="font-semibold whitespace-nowrap">{Number(p.amount).toLocaleString("fr-FR")} F CFA</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -701,7 +678,7 @@ export default function InvoiceDetailOrEditPage() {
                   <div className="header-grid-option1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", borderBottom: "1px solid #1f2937", paddingBottom: "8px", marginBottom: "0", position: "relative", zIndex: 10, alignItems: "center" }}>
                     <div className="logo-container-option1" style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "210px", width: "100%", overflow: "hidden", flexShrink: 0 }}>
                       {company.logoUrl
-                        ? <img src={company.logoUrl} alt="Logo" crossOrigin="anonymous" className="logo-img-option1" style={{ height: "210px", width: "auto", maxWidth: "420px", objectFit: "contain", display: "block", flexShrink: 0 }} onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                        ? <img src={company.logoUrl} alt="Logo" crossOrigin="anonymous" className="logo-img-option1" style={{ height: "210px", width: "auto", maxWidth: "100%", objectFit: "contain", display: "block" }} onError={(e) => { e.currentTarget.style.display = "none"; }} />
                         : <span style={{ fontSize: "22px", fontWeight: "900", color: "#1f2937", letterSpacing: "0.05em" }}>{company.companyName || "LOGO"}</span>
                       }
                     </div>
@@ -759,17 +736,17 @@ export default function InvoiceDetailOrEditPage() {
                         <td className="p-1.5 print:p-1 border border-gray-300 break-words">{item.description}</td>
                         <td className="p-1.5 print:p-1 border border-gray-300 text-center">{item.quantity}</td>
                         <td className="p-1.5 print:p-1 border border-gray-300 text-right whitespace-nowrap">{Number(item.unitPrice).toLocaleString("fr-FR")}</td>
-                        <td className="p-1.5 print:p-1 border border-gray-300 text-right font-medium whitespace-nowrap">{(Number(item.quantity) * Number(item.unitPrice)).toLocaleString("fr-FR")}</td>
+                        <td className="p-1.5 print:p-1 border border-gray-300 text-right font-medium whitespace-nowrap">{lineAmount(item).toLocaleString("fr-FR")}</td>
                       </tr>
                     ))}
                     <tr className="border border-gray-400 font-bold bg-gray-50">
                       <td colSpan="3" className="p-1.5 print:p-1 border border-gray-400 text-right">TOTAL GENERAL</td>
                       <td className="p-1.5 print:p-1 border border-gray-400 text-right whitespace-nowrap">{totalAchat.toLocaleString("fr-FR")}</td>
                     </tr>
-                    {mainOeuvre > 0 && (
+                    {totals.mainOeuvre > 0 && (
                       <tr className="border border-gray-400 font-bold bg-gray-50">
                         <td colSpan="3" className="p-1.5 print:p-1 border border-gray-400 text-right">MAIN D'OEUVRE</td>
-                        <td className="p-1.5 print:p-1 border border-gray-400 text-right whitespace-nowrap">{Number(mainOeuvre).toLocaleString("fr-FR")}</td>
+                        <td className="p-1.5 print:p-1 border border-gray-400 text-right whitespace-nowrap">{totals.mainOeuvre.toLocaleString("fr-FR")}</td>
                       </tr>
                     )}
                     {montantRemise > 0 && (
@@ -848,7 +825,7 @@ export default function InvoiceDetailOrEditPage() {
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div>
                 <label className="block text-sm font-semibold mb-1">Type de Document</label>
-                <select value={invoiceType} onChange={(e) => setInvoiceType(e.target.value)} className="w-full p-3 border rounded-xl bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none">
+                <select value={invoiceType} onChange={(e) => setInvoiceType(e.target.value)} disabled={payments.length > 0} className="w-full p-3 border rounded-xl bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none">
                   <option value="FACTURE">Facture</option>
                   <option value="PROFORMA">Proforma</option>
                 </select>
@@ -889,22 +866,49 @@ export default function InvoiceDetailOrEditPage() {
               </div>
             </div>
 
-            {isPaidOrPartial(invoiceStatus) && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-green-50 rounded-xl border border-green-200">
-                <div>
-                  <label className="block text-sm font-semibold mb-1 text-green-800">Date de paiement</label>
-                  <input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} className="w-full p-3 border rounded-lg bg-white" required />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold mb-1 text-green-800">Moyen de paiement</label>
-                  <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} className="w-full p-3 border rounded-lg bg-white">
-                    <option value="Espèces">Espèces</option>
-                    <option value="Virement bancaire">Virement bancaire</option>
-                    <option value="Chèque">Chèque</option>
-                    <option value="Mobile Money">Mobile Money</option>
-                    <option value="Carte bancaire">Carte bancaire</option>
-                  </select>
-                </div>
+            {invoiceType !== "PROFORMA" && invoiceStatus !== STATUS.CANCELLED && (payments.length > 0 || invoiceStatus !== STATUS.PENDING) && (
+              <div className="p-4 bg-green-50 rounded-xl border border-green-200 space-y-3">
+                {invoiceStatus === STATUS.PENDING ? (
+                  <p className="text-sm text-red-700 font-medium">
+                    ⚠️ En enregistrant « En attente », les encaissements ({receivedSoFar.toLocaleString("fr-FR")} F CFA) seront effacés.
+                  </p>
+                ) : (
+                  <>
+                    {payments.map((p, index) => (
+                      <div key={p.id ?? index} className="flex items-center justify-between gap-3 text-sm bg-white border rounded-lg px-3 py-2">
+                        <span>{p.date ? new Date(p.date).toLocaleDateString("fr-FR") : "—"} · {p.method} · <strong>{Number(p.amount).toLocaleString("fr-FR")} F</strong></span>
+                        <button type="button" onClick={() => setPayments(payments.filter((_, i) => i !== index))} className="text-red-600 text-xs font-bold">Retirer</button>
+                      </div>
+                    ))}
+                    <p className="text-sm text-green-800">
+                      Reçu : <strong>{receivedSoFar.toLocaleString("fr-FR")}</strong> sur {netAPayer.toLocaleString("fr-FR")} F CFA
+                    </p>
+                    {receivedSoFar < netAPayer && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        {invoiceStatus === STATUS.PARTIAL && (
+                          <div>
+                            <label className="block text-sm font-semibold mb-1 text-green-800">Nouveau montant reçu</label>
+                            <input type="number" min="1" max={netAPayer - receivedSoFar} value={amountReceived} onChange={(e) => setAmountReceived(e.target.value)} className="w-full p-3 border rounded-lg bg-white" required={payments.length === 0} />
+                          </div>
+                        )}
+                        <div>
+                          <label className="block text-sm font-semibold mb-1 text-green-800">Date de paiement</label>
+                          <input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} className="w-full p-3 border rounded-lg bg-white" required />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-semibold mb-1 text-green-800">Moyen de paiement</label>
+                          <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} className="w-full p-3 border rounded-lg bg-white">
+                            <option value="Espèces">Espèces</option>
+                            <option value="Virement bancaire">Virement bancaire</option>
+                            <option value="Chèque">Chèque</option>
+                            <option value="Mobile Money">Mobile Money</option>
+                            <option value="Carte bancaire">Carte bancaire</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
 
@@ -914,7 +918,7 @@ export default function InvoiceDetailOrEditPage() {
                 <div key={item.id} className="flex flex-col sm:flex-row gap-2 mb-4 sm:mb-2 items-start sm:items-center bg-gray-50 sm:bg-transparent p-3 sm:p-0 rounded-lg border sm:border-none">
                   <input type="text" value={item.description} onChange={(e) => handleItemChange(item.id, "description", e.target.value)} className="w-full sm:flex-1 p-3 sm:p-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Description" required />
                   <div className="flex w-full sm:w-auto gap-2 items-center">
-                    <input type="number" min="1" value={item.quantity} onChange={(e) => handleItemChange(item.id, "quantity", e.target.value)} className="flex-1 sm:w-20 p-3 sm:p-2 border rounded-lg text-center" placeholder="Qté" required />
+                    <input type="number" min="0.01" step="any" value={item.quantity} onChange={(e) => handleItemChange(item.id, "quantity", e.target.value)} className="flex-1 sm:w-20 p-3 sm:p-2 border rounded-lg text-center" placeholder="Qté" required />
                     <input type="number" min="0" value={item.unitPrice} onChange={(e) => handleItemChange(item.id, "unitPrice", e.target.value)} className="flex-1 sm:w-32 p-3 sm:p-2 border rounded-lg text-right" placeholder="P.U" required />
                     {items.length > 1 && <button type="button" onClick={() => handleRemoveItem(item.id)} className="text-red-500 bg-red-100 px-4 py-3 rounded-lg font-bold">&times;</button>}
                   </div>
