@@ -4,16 +4,8 @@ import { getAuth, initializeAuth, browserLocalPersistence, inMemoryPersistence }
 import { getFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage"; // 🆕 AJOUT
 import { getAnalytics, isSupported } from "firebase/analytics";
+import { firebaseConfig } from "./lib/firebaseConfig";
 
-const firebaseConfig = {
-  apiKey: "AIzaSyCWNwXQAKUPLBEn27Uz0DQDzdO88vvGklU",
-  authDomain: "billio-1b85c.firebaseapp.com",
-  projectId: "billio-1b85c",
-  storageBucket: "billio-1b85c.firebasestorage.app",
-  messagingSenderId: "723004609540",
-  appId: "1:723004609540:web:576a828a2a60ce56125151",
-  measurementId: "G-5E913KEBVL"
-};
 
 // Initialisation sécurisée de l'application Firebase
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApps()[0];
