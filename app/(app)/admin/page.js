@@ -9,6 +9,7 @@ import {
 import {
   ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject
 } from "firebase/storage";
+import { parsePhones } from "@/lib/phones";
 import { auth, db, storage } from "@/firebase";
 import { authedPost } from "@/lib/authedFetch";
 import {
@@ -266,7 +267,7 @@ export default function AdminDashboardPage() {
             return {
               uid: userDoc.id,
               email: userData.email || companyData.email || "Non renseigné",
-              phone: companyData.phone || userData.whatsappNumber || userData.phone || "",
+              phone: userData.whatsappNumber || companyData.phone || userData.phone || "",
               companyName: companyData.companyName || userData.businessName || "Entreprise non configurée",
               status: computedStatus,
               plan: resolvedPlan,
@@ -1048,7 +1049,7 @@ export default function AdminDashboardPage() {
                     <span className="text-[10px] text-slate-500 font-medium">
                       {formatLastRun(reminderStats.lastRunAt)} · déclenché par{" "}
                       <span className={reminderStats.triggeredBy === "auto" ? "text-emerald-400" : "text-amber-400"}>
-                        {reminderStats.triggeredBy === "auto" ? "Cloud Scheduler (8h00)" : "Test manuel"}
+                        {reminderStats.triggeredBy === "auto" ? "envoi automatique (8h00)" : "Test manuel"}
                       </span>
                     </span>
                   </div>
@@ -1146,7 +1147,7 @@ export default function AdminDashboardPage() {
                               </button>
                             )}
                             {u.phone ? (
-                              <a href={`https://wa.me/${u.phone.replace(/[^0-9]/g, "")}`} target="_blank" rel="noreferrer"
+                              <a href={`https://wa.me/${parsePhones(u.phone)[0] || ""}`} target="_blank" rel="noreferrer"
                                 className="inline-flex items-center gap-2 px-4 py-2 bg-[#25D366]/10 hover:bg-[#25D366]/20 text-[#25D366] font-bold text-xs rounded-xl transition-all border border-[#25D366]/20 hover:scale-105">
                                 <IconWhatsApp /> Contacter
                               </a>

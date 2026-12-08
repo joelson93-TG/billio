@@ -1,277 +1,118 @@
+// Rappels d'échéance automatiques : appelé chaque jour à 8 h (UTC) par Vercel Cron.
+// Ajouter ?dryRun=1 pour voir ce qui partirait, sans rien envoyer.
 import { NextResponse } from "next/server";
-import { db } from "@/firebase";
-import {
-  collection,
-  getDocs,
-  doc,
-  getDoc,
-  updateDoc,
-  setDoc,
-  serverTimestamp,
-} from "firebase/firestore";
-import {
-  sendWhatsAppMessage,
-  sendBulkViaApi,
-  buildBillioReminderMessage,
-} from "@/lib/afrimsg";
+import { FieldValue } from "firebase-admin/firestore";
+import { getAdminDb } from "@/lib/firebaseAdmin";
+import { sendWhatsAppMessage, buildBillioReminderMessage } from "@/lib/afrimsg";
 import { sendReminderEmail } from "@/lib/email";
+import { planReminder } from "@/lib/reminders";
 
-// ✅ Clé secrète pour sécuriser le cron
-const CRON_SECRET = process.env.CRON_SECRET;
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
-// ─── Helpers ────────────────────────────────────────────
+const TIME_BUDGET_MS = 50_000;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function computeDaysLeft(userData) {
-  const sub = userData.subscription || {};
-  const endDateStr = userData.trialEndDate || userData.endDate;
-
-  if (endDateStr) {
-    return Math.ceil(
-      (new Date(endDateStr).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
-    );
-  }
-  if (sub.expiresAt) {
-    const d = sub.expiresAt.toDate
-      ? sub.expiresAt.toDate()
-      : new Date(sub.expiresAt);
-    return Math.ceil((d.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-  }
-  return typeof sub.daysLeft === "number" ? sub.daysLeft : 30;
-}
-
-function isValidEmail(email) {
-  return typeof email === "string" && email.includes("@");
-}
-
-function normalizePhone(phone) {
-  return String(phone || "").replace(/[^0-9]/g, "");
-}
-
-// ─── Route GET (appelée par Vercel Cron) ────────────────
-
-export async function GET(req) {
-  // ✅ Vérification sécurité
-  const authHeader = req.headers.get("authorization");
-  if (
-    !CRON_SECRET ||
-    authHeader !== `Bearer ${CRON_SECRET}`
-  ) {
-    return NextResponse.json(
-      { error: "Non autorisé" },
-      { status: 401 }
-    );
+export async function GET(request) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
+    return NextResponse.json({ error: "Non autorisé" }, { status: 401 });
   }
 
-  // Compteurs
-  let sentWhatsapp = 0;
-  let sentEmail = 0;
-  let skipped = 0;
-  let errors = 0;
-  let unreachable = 0;
-
-  const whatsappTargets = []; // Pour l'envoi bulk
+  const dryRun = new URL(request.url).searchParams.get("dryRun") === "1";
+  const startedAt = Date.now();
+  const count = { sentWhatsapp: 0, sentEmail: 0, skipped: 0, errors: 0, unreachable: 0, postponed: 0 };
+  const planned = [];
 
   try {
-    // ── 1. Récupérer tous les utilisateurs ──────────────
-    const usersSnap = await getDocs(collection(db, "users"));
+    const db = getAdminDb();
+    const users = await db.collection("users").get();
 
-    const emailTargets = []; // Traitement séquentiel email
+    for (const userDoc of users.docs) {
+      const user = userDoc.data();
+      // Lecture des réglages seulement pour les comptes proches de l'échéance
+      if (!planReminder(user)) {
+        count.skipped++;
+        continue;
+      }
+      const companySnap = await userDoc.ref.collection("settings").doc("company").get();
+      const plan = planReminder(user, companySnap.data());
 
-    for (const userDoc of usersSnap.docs) {
-      const userData = userDoc.data();
-      const uid = userDoc.id;
-
-      // ── 2. Calculer le statut ────────────────────────
-      const sub = userData.subscription || {};
-      const daysLeft = computeDaysLeft(userData);
-
-      let status =
-        userData.subscriptionStatus || sub.status || "trial";
-
-      if (userData.forceDisabled) {
-        status = "disabled";
-      } else if (status !== "expired" && daysLeft <= 0) {
-        status = "expired";
+      if (!plan.phone && !plan.email) {
+        count.unreachable++;
+        continue;
+      }
+      if (dryRun) {
+        planned.push({ uid: userDoc.id, stage: plan.stage, daysLeft: plan.daysLeft, whatsapp: !!plan.phone, email: !!plan.email });
+        continue;
+      }
+      if (Date.now() - startedAt > TIME_BUDGET_MS) {
+        count.postponed++;
+        continue;
       }
 
-      // ── 3. Récupérer téléphone et email ──────────────
-      let phone =
-        userData.whatsappNumber || userData.phone || "";
-      let email = userData.email || "";
-      let companyName = userData.businessName || "cher client";
+      const status = plan.daysLeft <= 0 ? "expired" : plan.kind;
+      const message = buildBillioReminderMessage(plan.companyName, status, plan.daysLeft);
+      const channels = [
+        plan.phone && { name: "whatsapp", to: plan.phone, send: () => sendWhatsAppMessage(plan.phone, message) },
+        plan.email && { name: "email", to: plan.email, send: () => sendReminderEmail(plan.email, plan.companyName, status, plan.daysLeft) },
+      ].filter(Boolean);
 
-      // Chercher dans settings/company si manquant
-      if (!phone || !email || !companyName) {
+      for (const channel of channels) {
+        const claim = db.collection("reminderSends").doc(`${userDoc.id}_${plan.endDay}_${plan.stage}_${channel.name}`);
         try {
-          const companySnap = await getDoc(
-            doc(db, "users", uid, "settings", "company")
-          );
-          if (companySnap.exists()) {
-            const c = companySnap.data();
-            phone = phone || c.phone || "";
-            email = email || c.email || "";
-            companyName = companyName || c.companyName || "cher client";
-          }
-        } catch (_) {}
-      }
+          // `create` échoue si cette étape a déjà été envoyée : jamais de doublon
+          await claim.create({ createdAt: FieldValue.serverTimestamp() });
+        } catch (error) {
+          if (error.code === 6) continue; // ALREADY_EXISTS
+          throw error;
+        }
 
-      // ── 4. Vérifier si éligible au rappel ────────────
-      const isEligible =
-        (status === "expired" || daysLeft <= 3) &&
-        status !== "disabled";
-
-      if (!isEligible) {
-        skipped++;
-        continue;
-      }
-
-      // ── 5. Vérifier si joignable ─────────────────────
-      const hasPhone = normalizePhone(phone).length >= 8;
-      const hasEmail = isValidEmail(email);
-
-      if (!hasPhone && !hasEmail) {
-        unreachable++;
-        continue;
-      }
-
-      // ── 6. Routing : WhatsApp prioritaire ────────────
-      if (hasPhone) {
-        whatsappTargets.push({
-          uid,
-          to: phone,
-          message: buildBillioReminderMessage(
-            companyName,
-            status,
-            daysLeft
-          ),
-          companyName,
-        });
-      } else if (hasEmail) {
-        emailTargets.push({
-          uid,
-          email,
-          companyName,
-          status,
-          daysLeft,
-        });
-      }
-    }
-
-    // ── 7. Envoi WhatsApp BULK ──────────────────────────
-    if (whatsappTargets.length >= 2) {
-      const messages = whatsappTargets.map((t) => ({
-        to: t.to,
-        message: t.message,
-      }));
-
-      const bulkResult = await sendBulkViaApi(
-        messages,
-        3,  // délai min secondes
-        8   // délai max secondes
-      );
-
-      if (bulkResult.success) {
-        sentWhatsapp += whatsappTargets.length;
-
-        // Mise à jour Firestore pour chaque user WhatsApp
-        await Promise.all(
-          whatsappTargets.map((t) =>
-            updateDoc(doc(db, "users", t.uid), {
-              lastReminderSentAt: serverTimestamp(),
-              lastReminderChannel: "whatsapp",
-            }).catch(() => {})
-          )
-        );
-      } else {
-        errors += whatsappTargets.length;
-        console.error("Erreur bulk WhatsApp :", bulkResult.error);
-      }
-
-    } else if (whatsappTargets.length === 1) {
-      // Envoi unitaire si 1 seul destinataire
-      const t = whatsappTargets[0];
-      const result = await sendWhatsAppMessage(t.to, t.message);
-
-      if (result.success) {
-        sentWhatsapp++;
-        await updateDoc(doc(db, "users", t.uid), {
-          lastReminderSentAt: serverTimestamp(),
-          lastReminderChannel: "whatsapp",
-        }).catch(() => {});
-      } else {
-        errors++;
-      }
-    }
-
-    // ── 8. Envoi Emails séquentiel ──────────────────────
-    for (const target of emailTargets) {
-      try {
-        const result = await sendReminderEmail(
-          target.email,
-          target.companyName,
-          target.status,
-          target.daysLeft
-        );
+        const result = await channel.send().catch((error) => ({ success: false, error: error.message }));
 
         if (result.success) {
-          sentEmail++;
-          await updateDoc(doc(db, "users", target.uid), {
-            lastReminderSentAt: serverTimestamp(),
-            lastReminderChannel: "email",
-          }).catch(() => {});
+          count[channel.name === "email" ? "sentEmail" : "sentWhatsapp"]++;
+          await userDoc.ref.update({ lastReminderSentAt: FieldValue.serverTimestamp(), lastReminderChannel: channel.name });
         } else {
-          errors++;
-          console.error(
-            `Erreur email ${target.uid}:`,
-            result.error
-          );
+          count.errors++;
+          console.error(`Rappel ${channel.name} non envoyé (${userDoc.id}) :`, result.error);
+          await claim.delete(); // nouvel essai au prochain passage
         }
-      } catch (e) {
-        errors++;
-        console.error(`Exception email ${target.uid}:`, e);
+
+        await db.collection("notificationLogs").add({
+          channel: channel.name,
+          to: channel.to,
+          companyName: plan.companyName,
+          uid: userDoc.id,
+          status,
+          daysLeft: plan.daysLeft,
+          success: !!result.success,
+          error: result.success ? null : String(result.error || "Erreur inconnue"),
+          messagePreview: channel.name === "email" ? `Rappel automatique ${plan.stage}` : message.slice(0, 220),
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        if (channel.name === "whatsapp") await pause(2000); // évite les envois en rafale
       }
     }
 
-    // ── 9. Sauvegarder les stats dans Firestore ─────────
-    await setDoc(doc(db, "stats", "reminderRun"), {
-      lastRunAt: serverTimestamp(),
-      triggeredBy: "auto",           // ← Scheduler automatique
-      sentWhatsappCount: sentWhatsapp,
-      sentEmailCount: sentEmail,
-      skippedCount: skipped,
-      errorCount: errors,
-      unreachableCount: unreachable,
+    if (dryRun) return NextResponse.json({ success: true, dryRun: true, planned, ...count });
+
+    await db.collection("stats").doc("reminderRun").set({
+      lastRunAt: FieldValue.serverTimestamp(),
+      triggeredBy: "auto",
+      sentWhatsappCount: count.sentWhatsapp,
+      sentEmailCount: count.sentEmail,
+      skippedCount: count.skipped,
+      errorCount: count.errors,
+      unreachableCount: count.unreachable,
+      postponedCount: count.postponed,
     });
 
-    // ── 10. Réponse finale ───────────────────────────────
-    const summary = {
-      success: true,
-      triggeredBy: "auto",
-      sentWhatsapp,
-      sentEmail,
-      skipped,
-      errors,
-      unreachable,
-      total: sentWhatsapp + sentEmail,
-    };
-
-    console.log("✅ Cron reminders:", summary);
-    return NextResponse.json(summary);
-
+    console.log("Rappels automatiques :", count);
+    return NextResponse.json({ success: true, ...count });
   } catch (error) {
-    console.error("❌ Erreur cron reminders:", error);
-
-    // Sauvegarder l'erreur dans Firestore
-    await setDoc(doc(db, "stats", "reminderRun"), {
-      lastRunAt: serverTimestamp(),
-      triggeredBy: "auto",
-      errorCount: 1,
-      errorMessage: error.message,
-    }).catch(() => {});
-
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+    console.error("Erreur des rappels automatiques :", error);
+    return NextResponse.json({ success: false, error: "Erreur interne" }, { status: 500 });
   }
 }
