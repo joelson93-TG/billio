@@ -1090,7 +1090,7 @@ export default function LandingPageClient({
                 <span className="text-4xl font-bold text-[#070235]">
                   0 FCFA
                 </span>
-                <span className="text-sm text-[#47464f]"> / 30 jours</span>
+                <span className="text-sm text-[#47464f]"> / 14 jours</span>
               </div>
               <p className="text-sm text-[#47464f] mb-8 flex-grow">
                 Idéal pour tester la plateforme sans engagement.

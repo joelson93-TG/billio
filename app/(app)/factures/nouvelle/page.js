@@ -3,7 +3,7 @@
 import { useEffect, useState, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { onAuthStateChanged } from "firebase/auth";
-import { collection, getDocs, doc, getDoc } from "firebase/firestore";
+import { collection, getDocs, doc, getDoc, addDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
 import {
@@ -289,6 +289,9 @@ export default function NewInvoicePage() {
 
   const [customers, setCustomers] = useState([]);
   const [companyData, setCompanyData] = useState(null);
+  const [quickClient, setQuickClient] = useState({ name: "", phone: "" });
+  const [showQuickClient, setShowQuickClient] = useState(false);
+  const [isAddingClient, setIsAddingClient] = useState(false);
   const [documentType, setDocumentType] = useState("FACTURE");
   const [allInvoicesData, setAllInvoicesData] = useState([]);
   const [invoiceNumber, setInvoiceNumber] = useState("");
@@ -371,10 +374,30 @@ export default function NewInvoicePage() {
   const handleNumberChange = (e) => { setNumberManuallyEdited(true); setInvoiceNumber(e.target.value); };
   const handleTypeChange = (type) => { setDocumentType(type); setNumberManuallyEdited(false); };
 
+  const handleQuickClient = async (e) => {
+    e.preventDefault();
+    const name = quickClient.name.trim();
+    if (!name || !currentUser || isAddingClient) return;
+    if (isExpired) { showToast("Votre abonnement a expiré. Veuillez le renouveler.", "error"); return; }
+    setIsAddingClient(true);
+    try {
+      const client = { name, phone: quickClient.phone.trim(), email: "", address: "", taxId: "" };
+      const ref = await addDoc(collection(db, "users", currentUser.uid, "customers"), { ...client, createdAt: serverTimestamp() });
+      setCustomers((list) => [...list, { id: ref.id, ...client }]);
+      setSelectedClientId(ref.id);
+      setQuickClient({ name: "", phone: "" });
+      setShowQuickClient(false);
+      showToast("Client ajouté.");
+    } catch (error) {
+      console.error("Erreur ajout client :", error);
+      showToast("Impossible d'ajouter le client.", "error");
+    } finally { setIsAddingClient(false); }
+  };
+
   const handleOpenPreview = (e) => {
     e.preventDefault();
     if (isExpired) { showToast("Votre abonnement a expiré. Veuillez le renouveler pour créer de nouveaux documents.", "error"); return; }
-    if (customers.length === 0) { showToast("Veuillez créer au moins un client avant de générer un document.", "error"); return; }
+    if (customers.length === 0) { showToast("Ajoutez d'abord le nom de votre client.", "error"); return; }
     if (isNumberDuplicate) { showToast("Ce numéro de document existe déjà. Merci d'en choisir un autre.", "error"); return; }
     if (!invoiceNumber.trim() || items.some((i) => !i.description.trim())) { showToast("Renseignez le numéro et la désignation de chaque ligne.", "error"); return; }
     if (remiseTropElevee) { showToast("La remise dépasse le total.", "error"); return; }
@@ -502,11 +525,22 @@ export default function NewInvoicePage() {
         </div>
       </header>
 
-      {customers.length === 0 && (
-        <div className="print-hidden max-w-4xl mx-auto mt-6 bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm shadow-sm">
-          <span>⚠️ Vous n'avez encore aucun client enregistré. Créez-en un pour pouvoir générer un document.</span>
-          <button type="button" onClick={() => router.push("/clients")} className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shrink-0">+ Créer un client</button>
-        </div>
+      {(customers.length === 0 || showQuickClient) && (
+        <form onSubmit={handleQuickClient} className="print-hidden max-w-4xl mx-auto mt-6 bg-blue-50 border border-blue-200 px-4 py-4 rounded-xl shadow-sm space-y-3">
+          <p className="text-sm font-bold text-blue-900">
+            {customers.length === 0 ? "Pour qui est cette facture ?" : "Nouveau client"}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input type="text" required aria-label="Nom du client" placeholder="Nom du client" value={quickClient.name} onChange={(e) => setQuickClient((c) => ({ ...c, name: e.target.value }))} className="flex-1 min-w-0 p-3 border border-blue-200 rounded-lg bg-white text-sm" />
+            <input type="tel" aria-label="Téléphone du client (facultatif)" placeholder="Téléphone (facultatif)" value={quickClient.phone} onChange={(e) => setQuickClient((c) => ({ ...c, phone: e.target.value }))} className="flex-1 min-w-0 p-3 border border-blue-200 rounded-lg bg-white text-sm" />
+            <button type="submit" disabled={isAddingClient} className="px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-bold disabled:opacity-50">
+              {isAddingClient ? "Ajout…" : "Ajouter"}
+            </button>
+            {customers.length > 0 && (
+              <button type="button" onClick={() => setShowQuickClient(false)} className="px-3 py-2 text-sm font-medium text-gray-500">Annuler</button>
+            )}
+          </div>
+        </form>
       )}
 
       <main className="print-hidden max-w-4xl mx-auto mt-8 bg-white p-4 md:p-8 rounded-2xl shadow-sm border border-gray-200">
@@ -521,7 +555,12 @@ export default function NewInvoicePage() {
           {/* CLIENT / NUMÉRO / DATE */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-bold text-gray-600 uppercase mb-1">Client *</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-bold text-gray-600 uppercase">Client *</label>
+                {customers.length > 0 && (
+                  <button type="button" onClick={() => setShowQuickClient(true)} className="text-xs font-bold text-blue-600 hover:underline">+ Nouveau</button>
+                )}
+              </div>
               <select value={selectedClientId} onChange={(e) => setSelectedClientId(e.target.value)} className="w-full p-3 border rounded-xl bg-gray-50 text-sm focus:bg-white transition-colors cursor-pointer" required disabled={customers.length === 0}>
                 {customers.length === 0 && <option value="">Aucun client disponible</option>}
                 {customers.map((c) => (<option key={c.id} value={c.id}>{c.name || c.businessName}</option>))}

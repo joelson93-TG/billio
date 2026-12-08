@@ -1,7 +1,7 @@
 // Lancer avec : npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reminderStage, planReminder } from "../lib/reminders.js";
+import { reminderStage, planReminder, planFirstInvoiceNudge } from "../lib/reminders.js";
 import { parsePhones } from "../lib/phones.js";
 
 const now = new Date("2026-12-08T08:00:00Z");
@@ -41,4 +41,13 @@ test("personne n'est relancé à tort", () => {
   assert.ok(planReminder(user(3, { lastReminderSentAt: inDays(-1) }), {}, now));
   assert.equal(planReminder({ email: "client@example.test" }, {}, now), null);
   assert.equal(planReminder(user(-60), {}, now), null);
+});
+
+test("message première facture : seulement les nouveaux inscrits en essai", () => {
+  const signedUp = (daysAgo, extra) => user(10, { createdAt: inDays(-daysAgo), subscriptionStatus: "trial", ...extra });
+  assert.equal(planFirstInvoiceNudge(signedUp(2), now).channel, "whatsapp");
+  assert.equal(planFirstInvoiceNudge(signedUp(2, { whatsappNumber: "" }), now).channel, "email");
+  for (const account of [signedUp(0.5), signedUp(6), signedUp(90), signedUp(2, { subscriptionStatus: "active" }), signedUp(2, { forceDisabled: true }), user(10)]) {
+    assert.equal(planFirstInvoiceNudge(account, now), null);
+  }
 });

@@ -409,7 +409,7 @@ export default function SettingsPage() {
               <p className="text-xs text-slate-400">
                 {subscription.endDate
                   ? `${getDaysRemaining(subscription.endDate)} jours restants`
-                  : "30 jours restants"}
+                  : "Essai en cours"}
               </p>
             </div>
 

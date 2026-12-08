@@ -1,17 +1,9 @@
 import { NextResponse } from "next/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { requireActiveUser } from "@/lib/apiAuth";
 import { getAdminDb } from "@/lib/firebaseAdmin";
+import { buildContents, generateReply } from "@/lib/assistant";
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-
-// 🔁 Modèles essayés dans l'ordre : si l'un renvoie 404, on passe au suivant
-const MODEL_CANDIDATES = [
-  "gemini-2.0-flash",
-  "gemini-2.5-flash",
-  "gemini-flash-latest",
-  "gemini-2.0-flash-001",
-];
+export const maxDuration = 40;
 
 const DEFAULT_SYSTEM_PROMPT = `Tu es l'assistant virtuel de Billio, une plateforme de facturation en ligne pour entrepreneurs en Afrique de l'Ouest (Togo, Côte d'Ivoire, Sénégal).
 
@@ -20,7 +12,7 @@ CONTEXTE PRODUIT :
 - TVA 18% et RSPS calculées automatiquement
 - Suivi des paiements en temps réel
 - Personnalisation avec logo, cachet et signature
-- Essai gratuit de 30 jours, puis abonnement mensuel, semestriel ou annuel
+- Essai gratuit de 14 jours, puis abonnement mensuel, semestriel ou annuel
 
 RÈGLES DE COMPORTEMENT :
 - Réponds toujours en français, de façon chaleureuse, concise et professionnelle (3-4 phrases maximum)
@@ -56,43 +48,6 @@ async function getAiConfig() {
   };
 }
 
-// Essaie chaque modèle jusqu'à ce que l'un réponde
-async function generateWithFallback({ systemPrompt, history, message }) {
-  let lastError = null;
-
-  for (const modelName of MODEL_CANDIDATES) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        systemInstruction: systemPrompt,
-      });
-
-      const chat = model.startChat({
-        history,
-        generationConfig: { maxOutputTokens: 300, temperature: 0.4 },
-      });
-
-      const result = await chat.sendMessage(message);
-      const text = result.response.text().trim();
-
-      console.log(`[AI] ✅ Modèle utilisé : ${modelName}`);
-      return { text, modelUsed: modelName };
-    } catch (err) {
-      lastError = err;
-      const msg = String(err?.message || "");
-      // 404 / modèle non supporté → on tente le suivant
-      if (msg.includes("404") || msg.includes("not found") || msg.includes("not supported")) {
-        console.warn(`[AI] ⏭️ Modèle indisponible (${modelName}), essai suivant...`);
-        continue;
-      }
-      // Autre erreur (quota, clé invalide, historique malformé) → inutile d'insister
-      throw err;
-    }
-  }
-
-  throw lastError || new Error("Aucun modèle Gemini disponible");
-}
-
 export async function POST(req) {
   try {
     const { response: denied } = await requireActiveUser(req);
@@ -100,7 +55,7 @@ export async function POST(req) {
 
     if (!process.env.GEMINI_API_KEY) {
       console.error("[AI] GEMINI_API_KEY manquante");
-      return NextResponse.json({ escalate: true, reply: null });
+      return NextResponse.json({ escalate: true, reply: null, unavailable: true });
     }
 
     const { message, history } = await req.json();
@@ -124,30 +79,12 @@ export async function POST(req) {
       return NextResponse.json({ escalate: true, reply: null });
     }
 
-    // 🛡️ Historique nettoyé : alternance stricte user ⇄ model, commence par user, finit par model
-    const rawHistory = (history || [])
-      .slice(-6)
-      .filter((m) => typeof m?.text === "string" && m.text.trim())
-      .map((m) => ({
-        role: m.isAdmin || m.isAI ? "model" : "user",
-        parts: [{ text: m.text.slice(0, 2000) }],
-      }));
-
-    const cleanHistory = [];
-    for (const item of rawHistory) {
-      if (cleanHistory.length === 0 && item.role !== "user") continue;
-      if (cleanHistory.length > 0 && cleanHistory[cleanHistory.length - 1].role === item.role) continue;
-      cleanHistory.push(item);
-    }
-    if (cleanHistory.length > 0 && cleanHistory[cleanHistory.length - 1].role === "user") {
-      cleanHistory.pop();
-    }
-
-    const { text: reply } = await generateWithFallback({
+    const { text: reply, model } = await generateReply({
+      apiKey: process.env.GEMINI_API_KEY,
       systemPrompt: config.systemPrompt,
-      history: cleanHistory,
-      message,
+      contents: buildContents(history, message),
     });
+    console.log(`[AI] Réponse produite par ${model}`);
 
     if (!reply || reply.includes("[ESCALATE]")) {
       return NextResponse.json({ escalate: true, reply: null });
@@ -155,8 +92,8 @@ export async function POST(req) {
 
     return NextResponse.json({ escalate: false, reply });
   } catch (error) {
-    console.error("[AI] Erreur Gemini :", error);
+    console.error("[AI] Erreur Gemini :", error.message);
     // En cas de panne, on passe la main à un conseiller sans exposer l'erreur
-    return NextResponse.json({ escalate: true, reply: null });
+    return NextResponse.json({ escalate: true, reply: null, unavailable: true });
   }
 }

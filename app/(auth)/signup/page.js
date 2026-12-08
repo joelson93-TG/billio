@@ -6,6 +6,7 @@ import { doc, setDoc } from "firebase/firestore";
 import { auth, db } from "../../../firebase";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { TRIAL_DAYS } from "@/lib/subscription";
 
 const PHONE_REGEX = /^\+[1-9]\d{7,14}$/;
 
@@ -81,7 +82,7 @@ export default function SignupPage() {
 
       try {
         const trialEnd = new Date();
-        trialEnd.setDate(trialEnd.getDate() + 30);
+        trialEnd.setDate(trialEnd.getDate() + TRIAL_DAYS);
 
         await setDoc(doc(db, "users", createdUser.uid), {
           uid: createdUser.uid,
@@ -110,7 +111,7 @@ export default function SignupPage() {
       // Délai allongé pour laisser le temps de lire le message
       // même si la popup "Enregistrer le mot de passe ?" de Chrome apparaît
       redirectTimeoutRef.current = setTimeout(() => {
-        router.push("/dashboard");
+        router.push("/factures/nouvelle");
       }, 4000);
 
     } catch (err) {
@@ -153,7 +154,7 @@ export default function SignupPage() {
               Lancez votre PME
             </h2>
             <p className="mt-3 text-sm sm:text-base text-gray-500">
-              Démarrez votre essai gratuit de 30 jours, sans carte bancaire.
+              Démarrez votre essai gratuit de {TRIAL_DAYS} jours, sans carte bancaire.
             </p>
           </div>
 
@@ -177,7 +178,7 @@ export default function SignupPage() {
               {signupComplete && (
                 <button
                   type="button"
-                  onClick={() => router.push("/dashboard")}
+                  onClick={() => router.push("/factures/nouvelle")}
                   className="mt-3 w-full text-sm font-semibold text-green-700 hover:text-green-800 underline underline-offset-2 text-left"
                 >
                   Accéder à mon tableau de bord maintenant →
@@ -307,7 +308,7 @@ export default function SignupPage() {
               <div className="w-1/2 h-4 bg-white/20 rounded-full"></div>
               <div className="w-3/4 h-4 bg-white/20 rounded-full"></div>
               <div className="flex-1 mt-2 bg-gradient-to-t from-blue-400/50 to-transparent rounded-xl border-b-2 border-blue-300/50 flex items-end justify-center pb-2">
-                 <span className="text-blue-200 font-semibold tracking-wide">+30 jours gratuits</span>
+                 <span className="text-blue-200 font-semibold tracking-wide">{TRIAL_DAYS} jours gratuits</span>
               </div>
             </div>
           </div>

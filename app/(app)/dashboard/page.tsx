@@ -26,6 +26,7 @@ export default function DashboardPage() {
 
   const [invoices, setInvoices] = useState<any[]>([]);
   const [proformas, setProformas] = useState<any[]>([]);
+  const [hasNoDocument, setHasNoDocument] = useState<boolean>(false);
   const [activeRecentTab, setActiveRecentTab] = useState<"invoices" | "proformas">("invoices");
 
   const [customersCount, setCustomersCount] = useState<number>(0);
@@ -115,6 +116,7 @@ export default function DashboardPage() {
           const allFetchedDocs = querySnapshot.docs.map((doc: any) => ({ id: doc.id, ...doc.data() }));
           setInvoices(allFetchedDocs.filter((doc: any) => !isProforma(doc)));
           setProformas(allFetchedDocs.filter((doc: any) => isProforma(doc)));
+          setHasNoDocument(allFetchedDocs.length === 0);
         },
         (error) => console.warn("Listener invoices arrêté :", error.message)
       );
@@ -433,6 +435,25 @@ export default function DashboardPage() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 md:px-8 pt-6 md:pt-10 space-y-8 md:space-y-10">
+
+        {hasNoDocument && isSubscribed && (
+          <section className="bg-blue-600 text-white rounded-3xl p-6 md:p-8 shadow-lg shadow-blue-600/20 flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div>
+              <h2 className="text-xl md:text-2xl font-extrabold">Créez votre première facture</h2>
+              <p className="mt-1 text-sm text-blue-100 max-w-xl">
+                Deux minutes suffisent : le nom du client, vos articles, puis téléchargez le PDF ou envoyez-le sur WhatsApp.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 shrink-0">
+              <Link href="/factures/nouvelle" className="text-center px-6 py-3.5 bg-white text-blue-700 font-bold rounded-xl hover:bg-blue-50">
+                Commencer
+              </Link>
+              <Link href="/settings" className="text-center px-6 py-3.5 border border-white/40 font-bold rounded-xl hover:bg-white/10">
+                Ajouter mon logo
+              </Link>
+            </div>
+          </section>
+        )}
 
         {/* EN-TÊTE DASHBOARD */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">

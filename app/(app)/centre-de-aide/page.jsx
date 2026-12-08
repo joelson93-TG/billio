@@ -30,6 +30,7 @@ function ChatBubble() {
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isAiTyping, setIsAiTyping] = useState(false);
+  const [sendError, setSendError] = useState("");
   const scrollRef = useRef(null);
   const messagesRef = useRef(messages);
 
@@ -74,25 +75,37 @@ function ChatBubble() {
     }
   }, [isChatOpen, user]);
 
+  // À l'ouverture et pendant la saisie de l'assistant, rester sur le dernier message
+  useEffect(() => {
+    if (isChatOpen) scrollRef.current?.scrollIntoView({ block: "nearest" });
+  }, [isChatOpen, isAiTyping]);
+
   const triggerAiResponse = useCallback(async (userMessage) => {
     if (!user) return;
     setIsAiTyping(true);
     try {
       const chatDocSnap = await getDoc(doc(db, "chats", user.uid));
-      const aiEnabled = chatDocSnap.exists() ? chatDocSnap.data().aiEnabled !== false : true;
-      if (!aiEnabled) { setIsAiTyping(false); return; }
+      const chatData = chatDocSnap.exists() ? chatDocSnap.data() : {};
+      if (chatData.aiEnabled === false) return; // un conseiller a pris la main
 
-      const res = await authedPost("/api/chat/ai-reply", {
-        message: userMessage,
-        history: messagesRef.current.slice(-6),
-      });
-      if (!res.ok) throw new Error(`Assistant indisponible (${res.status})`);
-      const data = await res.json();
+      // Panne ou réseau coupé : le client reçoit quand même une réponse
+      let data = { escalate: true, unavailable: true };
+      try {
+        const res = await authedPost("/api/chat/ai-reply", {
+          message: userMessage,
+          history: messagesRef.current.slice(-9),
+        });
+        if (res.ok) data = await res.json();
+      } catch (error) { console.error("Assistant injoignable :", error); }
 
       if (data.escalate) {
         await setDoc(doc(db, "chats", user.uid), { needsHuman: true, unreadByAdmin: increment(1) }, { merge: true });
+        // La notice n'est pas répétée tant que la conversation attend un conseiller
+        if (chatData.needsHuman) return;
         await addDoc(collection(db, "chats", user.uid, "messages"), {
-          text: "Je transmets votre question à un conseiller de notre équipe qui vous répondra sous peu. Merci de votre patience 🙏",
+          text: data.unavailable
+            ? "L'assistant est momentanément indisponible. Votre message est transmis à notre équipe, qui vous répondra ici."
+            : "Je transmets votre question à un conseiller de notre équipe qui vous répondra sous peu. Merci de votre patience 🙏",
           senderId: "ai", isAdmin: false, isAI: true, timestamp: serverTimestamp(),
         });
       } else if (data.reply) {
@@ -109,9 +122,11 @@ function ChatBubble() {
 
   const sendMessage = async (e) => {
     e.preventDefault();
-    if (!newMessage.trim() || !user) return;
-    const messageText = newMessage;
+    // Un seul message à la fois : évite les réponses en double et la saturation du quota
+    if (!newMessage.trim() || !user || isAiTyping) return;
+    const messageText = newMessage.trim();
     setNewMessage("");
+    setSendError("");
     try {
       await addDoc(collection(db, "chats", user.uid, "messages"), {
         text: messageText, senderId: user.uid, isAdmin: false, isAI: false, timestamp: serverTimestamp(),
@@ -121,7 +136,11 @@ function ChatBubble() {
         lastSenderIsAdmin: false, unreadByUser: 0,
       }, { merge: true });
       triggerAiResponse(messageText);
-    } catch (error) { console.error("Erreur envoi message :", error); }
+    } catch (error) {
+      console.error("Erreur envoi message :", error);
+      setNewMessage(messageText);
+      setSendError("Message non envoyé. Vérifiez votre connexion puis réessayez.");
+    }
   };
 
   if (!mounted) return null;
@@ -163,7 +182,7 @@ function ChatBubble() {
                       <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wide">Assistant IA</span>
                     </div>
                   )}
-                  <div className={`p-3 rounded-2xl text-sm shadow-sm ${msg.isAdmin ? 'bg-white text-slate-800 border border-slate-200 rounded-bl-none' : msg.isAI ? 'bg-indigo-50 text-slate-800 border border-indigo-100 rounded-bl-none' : 'bg-blue-600 text-white rounded-br-none'}`}>
+                  <div className={`p-3 rounded-2xl text-sm shadow-sm whitespace-pre-wrap break-words ${msg.isAdmin ? 'bg-white text-slate-800 border border-slate-200 rounded-bl-none' : msg.isAI ? 'bg-indigo-50 text-slate-800 border border-indigo-100 rounded-bl-none' : 'bg-blue-600 text-white rounded-br-none'}`}>
                     {msg.text}
                   </div>
                 </div>
@@ -180,9 +199,10 @@ function ChatBubble() {
             )}
             <div ref={scrollRef} />
           </div>
+          {sendError && <p role="alert" className="px-4 py-2 bg-red-50 text-red-700 text-xs shrink-0">{sendError}</p>}
           <form onSubmit={sendMessage} className="p-3 bg-white border-t flex gap-2 shrink-0">
-            <input type="text" value={newMessage} onChange={(e) => setNewMessage(e.target.value)} placeholder="Votre message..." className="flex-1 p-3 bg-slate-100 rounded-xl text-sm outline-none text-slate-900 border-none focus:ring-2 focus:ring-blue-500" />
-            <button type="submit" className="bg-blue-600 text-white p-3 rounded-xl hover:bg-blue-700 transition-all shrink-0"><FaPaperPlane className="w-4 h-4" /></button>
+            <input type="text" maxLength={2000} value={newMessage} onChange={(e) => setNewMessage(e.target.value)} placeholder="Votre message..." className="flex-1 min-w-0 p-3 bg-slate-100 rounded-xl text-sm outline-none text-slate-900 border-none focus:ring-2 focus:ring-blue-500" />
+            <button type="submit" aria-label="Envoyer" disabled={isAiTyping || !newMessage.trim()} className="bg-blue-600 text-white p-3 rounded-xl hover:bg-blue-700 transition-all shrink-0 disabled:opacity-50"><FaPaperPlane className="w-4 h-4" /></button>
           </form>
         </div>
       )}

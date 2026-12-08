@@ -12,7 +12,6 @@
     "rules:deploy": "firebase deploy --only firestore:rules"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
     "firebase": "^12.16.0",
     "firebase-admin": "^14.2.0",
     "html2pdf.js": "^0.14.0",

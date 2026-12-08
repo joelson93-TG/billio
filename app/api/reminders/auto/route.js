@@ -3,15 +3,52 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebaseAdmin";
-import { sendWhatsAppMessage, buildBillioReminderMessage } from "@/lib/afrimsg";
-import { sendReminderEmail } from "@/lib/email";
-import { planReminder } from "@/lib/reminders";
+import { sendWhatsAppMessage, buildBillioReminderMessage, buildFirstInvoiceMessage } from "@/lib/afrimsg";
+import { sendReminderEmail, sendFirstInvoiceEmail } from "@/lib/email";
+import { planReminder, planFirstInvoiceNudge } from "@/lib/reminders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const TIME_BUDGET_MS = 50_000;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Message « première facture » : une seule fois par compte
+async function sendNudge(db, uid, nudge, count) {
+  const claim = db.collection("reminderSends").doc(`${uid}_premiere-facture`);
+  try {
+    await claim.create({ createdAt: FieldValue.serverTimestamp() });
+  } catch (error) {
+    if (error.code === 6) return; // déjà envoyé
+    throw error;
+  }
+
+  const message = buildFirstInvoiceMessage(nudge.companyName);
+  const send = nudge.channel === "whatsapp"
+    ? sendWhatsAppMessage(nudge.to, message)
+    : sendFirstInvoiceEmail(nudge.to, nudge.companyName);
+  const result = await send.catch((error) => ({ success: false, error: error.message }));
+
+  if (result.success) count.sentWelcome++;
+  else {
+    count.errors++;
+    console.error(`Message première facture non envoyé (${uid}) :`, result.error);
+    await claim.delete(); // nouvel essai au prochain passage
+  }
+
+  await db.collection("notificationLogs").add({
+    channel: nudge.channel,
+    to: nudge.to,
+    companyName: nudge.companyName,
+    uid,
+    status: "welcome",
+    success: !!result.success,
+    error: result.success ? null : String(result.error || "Erreur inconnue"),
+    messagePreview: "Accompagnement : première facture",
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  if (nudge.channel === "whatsapp") await pause(2000);
+}
 
 export async function GET(request) {
   const secret = process.env.CRON_SECRET;
@@ -21,7 +58,7 @@ export async function GET(request) {
 
   const dryRun = new URL(request.url).searchParams.get("dryRun") === "1";
   const startedAt = Date.now();
-  const count = { sentWhatsapp: 0, sentEmail: 0, skipped: 0, errors: 0, unreachable: 0, postponed: 0 };
+  const count = { sentWhatsapp: 0, sentEmail: 0, skipped: 0, errors: 0, unreachable: 0, postponed: 0, sentWelcome: 0 };
   const planned = [];
 
   try {
@@ -30,6 +67,13 @@ export async function GET(request) {
 
     for (const userDoc of users.docs) {
       const user = userDoc.data();
+      const nudge = planFirstInvoiceNudge(user);
+      if (nudge && (await userDoc.ref.collection("invoices").limit(1).get()).empty) {
+        if (dryRun) planned.push({ uid: userDoc.id, stage: "première facture", channel: nudge.channel });
+        else if (Date.now() - startedAt > TIME_BUDGET_MS) count.postponed++;
+        else await sendNudge(db, userDoc.id, nudge, count);
+      }
+
       // Lecture des réglages seulement pour les comptes proches de l'échéance
       if (!planReminder(user)) {
         count.skipped++;
@@ -103,6 +147,7 @@ export async function GET(request) {
       triggeredBy: "auto",
       sentWhatsappCount: count.sentWhatsapp,
       sentEmailCount: count.sentEmail,
+      sentWelcomeCount: count.sentWelcome,
       skippedCount: count.skipped,
       errorCount: count.errors,
       unreachableCount: count.unreachable,
