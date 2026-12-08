@@ -14,7 +14,6 @@ import { db, auth } from "@/firebase";
 import { authedPost } from "@/lib/authedFetch";
 
 const BUBBLE_POSITION = "print:hidden fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40 flex flex-col items-end";
-const ADMIN_EMAIL = "admin@jblessconsulting.com";
 const WHATSAPP_URL = "https://wa.me/22897428298";
 
 export default function ChatBubble() {
@@ -129,7 +128,7 @@ export default function ChatBubble() {
   };
 
   // La page d'administration a sa propre messagerie
-  if (user === undefined || user?.email === ADMIN_EMAIL || pathname?.startsWith("/admin")) return null;
+  if (user === undefined || pathname?.startsWith("/admin")) return null;
 
   return (
     <div className={BUBBLE_POSITION}>
