@@ -12,7 +12,7 @@ export default function PageShell({ children }: { children: React.ReactNode }) {
   return (
     <main
       className={`flex-1 flex flex-col min-w-0 bg-[#F8FAFC] min-h-screen ${
-        noPadding ? "" : "pt-16 md:pt-0"
+        noPadding ? "" : "pt-16 md:pt-0 pb-24 print:pb-0"
       }`}
     >
       {children}

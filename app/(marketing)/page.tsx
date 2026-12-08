@@ -165,11 +165,6 @@ function JsonLd({ pricing }: { pricing: PricingData }) {
         priceCurrency: "XOF",
       },
     ],
-    aggregateRating: {
-      "@type": "AggregateRating",
-      ratingValue: "4.9",
-      ratingCount: "4",
-    },
     provider: {
       "@type": "Organization",
       name: "JBLESS CONSULTING",
