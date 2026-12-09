@@ -812,6 +812,7 @@ export default function InvoiceDetailOrEditPage() {
                     {company.email && <span>✉️ {company.email}</span>}
                     {company.website && <span>🌐 {company.website}</span>}
                   </div>
+                  {company.bankAccount && <p className="font-bold text-gray-800 mt-0.5">🏦 Compte bancaire : {company.bankAccount}</p>}
                   <p className="tracking-tight mt-0.5">NIF : {company.nif || "---"} | RCCM : {company.rccm || "---"} | N° CNSS : {company.cnss || "---"}</p>
                 </div>
               </div>

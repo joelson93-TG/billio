@@ -47,6 +47,7 @@ export default function SettingsPage() {
   const [website, setWebsite] = useState("");
   const [services, setServices] = useState("");
   const [address, setAddress] = useState("");
+  const [bankAccount, setBankAccount] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [nif, setNif] = useState("");
@@ -133,6 +134,7 @@ export default function SettingsPage() {
           setWebsite(data.website || "");
           setServices(data.services || "");
           setAddress(data.address || "");
+          setBankAccount(data.bankAccount || "");
           setPhone(data.phone || "");
           setEmail(data.email || "");
           setNif(data.nif || "");
@@ -268,6 +270,7 @@ export default function SettingsPage() {
           website,
           services,
           address,
+          bankAccount: bankAccount.trim(),
           phone,
           email,
           nif,
@@ -738,6 +741,24 @@ export default function SettingsPage() {
                 className="w-full p-2.5 text-sm border rounded-xl bg-gray-50 outline-none focus:border-blue-400 focus:bg-white transition-colors"
                 placeholder="Quartier, Ville, Pays"
               />
+            </div>
+
+            {/* ── COMPTE BANCAIRE ── */}
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Numéro de compte bancaire
+              </label>
+              <input
+                type="text"
+                value={bankAccount}
+                onChange={(e) => setBankAccount(e.target.value)}
+                maxLength={120}
+                className="w-full p-2.5 text-sm border rounded-xl bg-gray-50 outline-none focus:border-blue-400 focus:bg-white transition-colors"
+                placeholder="Banque, numéro de compte ou IBAN"
+              />
+              <p className="text-[11px] text-gray-400 mt-1">
+                Affiché en bas de vos factures pour que vos clients sachent où payer.
+              </p>
             </div>
 
             {/* ── NIF + RCCM + CNSS ── */}
