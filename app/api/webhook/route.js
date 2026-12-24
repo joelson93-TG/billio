@@ -1,9 +1,37 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebaseAdmin';
 import { checkPayment, computeNewEndDate } from '@/lib/subscription';
+import { ADMIN_ALERT_EMAIL, ADMIN_ALERT_PHONE, buildPaymentAlert } from '@/lib/paymentAlert';
+import { sendWhatsAppMessage } from '@/lib/afrimsg';
+import { sendAdminAlertEmail } from '@/lib/email';
 
 export const dynamic = 'force-dynamic';
+
+// Prévient l'administrateur par WhatsApp et email. Un envoi raté ne remet pas le paiement en cause.
+async function notifyAdmin(userRef, alert) {
+  try {
+    const company = (await userRef.collection('settings').doc('company').get()).data() || {};
+    const user = alert.user;
+    const { title, text } = buildPaymentAlert({
+      ...alert,
+      client: {
+        name: company.companyName || user.businessName,
+        email: user.email || company.email,
+        phone: user.whatsappNumber || company.phone,
+      },
+    });
+    const results = await Promise.all([
+      sendWhatsAppMessage(ADMIN_ALERT_PHONE, `*${title}*\n\n${text}`),
+      sendAdminAlertEmail(ADMIN_ALERT_EMAIL, title, text),
+    ]);
+    results.forEach((r, i) => {
+      if (!r.success) console.error(`Alerte paiement ${i ? 'email' : 'WhatsApp'} non envoyée : ${r.error}`);
+    });
+  } catch (error) {
+    console.error('Alerte paiement non envoyée :', error);
+  }
+}
 
 export async function POST(request) {
   try {
@@ -38,9 +66,11 @@ export async function POST(request) {
     const processedRef = db.collection('processedPayments').doc(transactionId);
     const pricingRef = db.collection('config').doc('pricing');
 
+    const rejectedRef = db.collection('rejectedPayments').doc(transactionId);
+
     // Transaction : deux notifications simultanées ne créditent qu'une fois
     const result = await db.runTransaction(async (tx) => {
-      const [processedSnap, userSnap, pricingSnap] = await tx.getAll(processedRef, userRef, pricingRef);
+      const [processedSnap, userSnap, pricingSnap, rejectedSnap] = await tx.getAll(processedRef, userRef, pricingRef, rejectedRef);
 
       if (processedSnap.exists) return { status: 200, message: 'Transaction déjà traitée.' };
       if (!userSnap.exists) return { status: 404, error: 'Utilisateur non trouvé' };
@@ -55,13 +85,15 @@ export async function POST(request) {
 
       if (!payment.ok) {
         // Conservé pour contrôle manuel : l'abonnement n'est pas activé
-        tx.set(db.collection('rejectedPayments').doc(transactionId), {
+        tx.set(rejectedRef, {
           ...record,
           reason: payment.reason,
           expectedPrice: payment.price || null,
         });
         console.error(`Paiement refusé (${payment.reason}) : transaction ${transactionId}`);
-        return { status: 200, message: 'Paiement non conforme, abonnement non activé.', rejected: true };
+        // Une seule alerte, même si FedaPay renvoie la notification
+        const alert = rejectedSnap.exists ? null : { rejected: true, amount: amountPaid, planId, transactionId, user: userSnap.data() };
+        return { status: 200, message: 'Paiement non conforme, abonnement non activé.', rejected: true, alert };
       }
 
       const userData = userSnap.data();
@@ -88,10 +120,20 @@ export async function POST(request) {
       );
       tx.set(processedRef, record);
 
-      return { status: 200, message: 'Abonnement activé avec succès.', newEndDate };
+      const alert = {
+        renewal: Boolean(userData.lastPaymentPlan || userData.totalPaid),
+        amount: amountPaid,
+        planId,
+        endDate: newEndDate,
+        transactionId,
+        user: userData,
+      };
+      return { status: 200, message: 'Abonnement activé avec succès.', newEndDate, alert };
     });
 
-    const { status, error, ...payload } = result;
+    const { status, error, alert, ...payload } = result;
+    // Envoi après la réponse, pour ne pas faire attendre FedaPay
+    if (alert) after(() => notifyAdmin(userRef, alert));
     if (error) return NextResponse.json({ error }, { status });
     return NextResponse.json({ success: !payload.rejected, ...payload }, { status });
   } catch (error) {
