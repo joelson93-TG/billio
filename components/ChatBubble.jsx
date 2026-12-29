@@ -37,6 +37,13 @@ export default function ChatBubble() {
     setUnreadCount(0);
   }), []);
 
+  // Le centre d'aide ouvre la bulle avec son bouton « Ouvrir le chat »
+  useEffect(() => {
+    const open = () => setIsChatOpen(true);
+    window.addEventListener("billio:open-chat", open);
+    return () => window.removeEventListener("billio:open-chat", open);
+  }, []);
+
   useEffect(() => {
     if (!user) return;
     return onSnapshot(doc(db, "chats", user.uid), (docSnap) => {
