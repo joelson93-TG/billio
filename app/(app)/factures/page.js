@@ -4,12 +4,13 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { onAuthStateChanged } from "firebase/auth";
-import { collection, getDocs, query, orderBy, doc, updateDoc } from "firebase/firestore";
+import { collection, getDoc, getDocs, query, orderBy, doc, updateDoc } from "firebase/firestore";
+import ReminderModal from "@/components/ReminderModal";
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
 import {
   STATUS, getStatus, isProforma as isProformaDoc, getNetAmount, getPaidAmount, getRemainingAmount,
-  canDelete, addPayment, nextInvoiceNumber, todayISO,
+  canDelete, addPayment, nextInvoiceNumber, todayISO, addDays, daysLate, DEFAULT_DUE_DAYS,
 } from "@/lib/invoice";
 import { saveInvoice, deleteInvoice, newInvoiceRef } from "@/lib/invoiceStore";
 
@@ -150,6 +151,7 @@ export default function InvoicesListPage() {
   const [endDate, setEndDate] = useState("");
   const [toast, setToast] = useState(null);
 
+  const [reminder, setReminder] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -249,7 +251,7 @@ export default function InvoicesListPage() {
         const { id: proformaId, convertedToId, convertedToNumber, ...source } = invoice;
         const newInvoice = {
           ...source,
-          type: "FACTURE", number, date, status: STATUS.PENDING,
+          type: "FACTURE", number, date, dueDate: addDays(date, DEFAULT_DUE_DAYS), status: STATUS.PENDING,
           payments: [], paymentDate: "", paymentMethod: "",
           createdAt: new Date().toISOString(),
           convertedFromNumber: invoice.number || "",
@@ -268,6 +270,16 @@ export default function InvoicesListPage() {
         console.error("Erreur lors de la conversion :", error);
         showToast("Une erreur est survenue lors de la conversion.", "error");
       }
+    }
+  };
+
+  const openReminder = async (invoice) => {
+    try {
+      const snap = await getDoc(doc(db, "users", currentUser.uid, "settings", "company"));
+      setReminder({ invoice, company: snap.data() || {} });
+    } catch (error) {
+      console.error("Erreur relance :", error);
+      showToast("Impossible de préparer la relance.", "error");
     }
   };
 
@@ -326,6 +338,8 @@ export default function InvoicesListPage() {
       <span className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap ${color}`}>{label}</span>
     );
     if (isProformaDoc(invoice) && invoice.convertedToId) return badge("Convertie", "bg-gray-100 text-gray-600");
+    const late = daysLate(invoice);
+    if (late) return badge(`En retard ${late} j`, "bg-red-100 text-red-700");
     switch (getStatus(invoice)) {
       case STATUS.PAID: return badge("Payée", "bg-green-100 text-green-700");
       case STATUS.PARTIAL: return badge("Partielle", "bg-orange-100 text-orange-700");
@@ -489,7 +503,7 @@ export default function InvoicesListPage() {
                           {getStatusBadge(invoice)}
                         </td>
                         <td className="px-3 py-4 max-md:p-0 max-md:pt-2 max-md:order-6 max-md:col-span-2 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center max-md:justify-between gap-3 flex-nowrap">
+                          <div className="flex items-center justify-center max-md:justify-between gap-3 flex-nowrap max-md:flex-wrap">
 
                             {isProforma && !invoice.convertedToId ? (
                               <button
@@ -514,6 +528,15 @@ export default function InvoicesListPage() {
                               <div className="px-3 py-1.5 opacity-0 pointer-events-none text-xs select-none whitespace-nowrap max-md:hidden">
                                 Encaisser
                               </div>
+                            )}
+
+                            {isDue && (
+                              <button
+                                onClick={() => openReminder(invoice)}
+                                className="text-amber-700 hover:text-amber-900 text-sm font-semibold whitespace-nowrap"
+                              >
+                                Relancer
+                              </button>
                             )}
 
                             <Link
@@ -559,6 +582,13 @@ export default function InvoicesListPage() {
           </div>
         </div>
       </div>
+
+      {reminder && (
+        <ReminderModal
+          invoice={reminder.invoice} company={reminder.company} onClose={() => setReminder(null)}
+          phone={reminder.invoice.clientPhone} email={reminder.invoice.clientEmail}
+        />
+      )}
 
       {showPaymentModal && selectedInvoice && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">

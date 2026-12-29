@@ -10,9 +10,12 @@ import { useSubscription } from "@/components/SubscriptionProvider";
 import {
   STATUS, DEFAULT_TVA_RATE, DEFAULT_RSPS_RATE, computeTotals, lineAmount, numberToWords, getStatus,
   getPaymentEntries, canDelete, resolvePayments, todayISO,
+  getRemainingAmount, daysLate,
 } from "@/lib/invoice";
 import { saveInvoice, deleteInvoice, DuplicateNumberError } from "@/lib/invoiceStore";
 import { createInvoicePdf } from "@/lib/invoicePdf";
+import { downloadReceipt } from "@/lib/receiptPdf";
+import ReminderModal from "@/components/ReminderModal";
 
 // ─── Utilitaires ──────────────────────────────────────────────────────────────
 
@@ -248,6 +251,8 @@ export default function InvoiceDetailOrEditPage() {
   const [toast, setToast] = useState(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [showShare, setShowShare] = useState(false);
+  const [showReminder, setShowReminder] = useState(false);
+  const [dueDate, setDueDate] = useState("");
   const [invoice, setInvoice] = useState(null);
   const [company, setCompany] = useState({});
   const [customers, setCustomers] = useState([]);
@@ -280,6 +285,7 @@ export default function InvoiceDetailOrEditPage() {
     setInvoiceType(data.type || "FACTURE");
     setInvoiceNumber(data.number || "");
     setInvoiceDate(data.date || "");
+    setDueDate(data.dueDate || "");
     setInvoiceStatus(getStatus(data));
     setPayments(getPaymentEntries(data));
     setAmountReceived("");
@@ -375,7 +381,7 @@ export default function InvoiceDetailOrEditPage() {
         clientAddress: selectedCustomer?.address || "",
         clientPhone: selectedCustomer?.phone || "",
         clientEmail: selectedCustomer?.email || "",
-        date: invoiceDate, items, mainOeuvre: totals.mainOeuvre, remise: montantRemise,
+        date: invoiceDate, dueDate: invoiceType === "PROFORMA" ? "" : dueDate, items, mainOeuvre: totals.mainOeuvre, remise: montantRemise,
         totalBrut: totalAchat, totalAchat, totalHt: totalHorsTaxe, totalHorsTaxe, tvaAmount, tvaRate: Number(tvaRate), totalTtc,
         hasTva: applyTva, applyRsps, hasRsps: applyRsps, rspsRate: Number(rspsRate), rspsAmount, netAPayer, printOption,
       };
@@ -425,7 +431,7 @@ export default function InvoiceDetailOrEditPage() {
     const paid = getStatus(invoice) === STATUS.PAID;
     return createInvoicePdf({
       isProforma: invoice.type === "PROFORMA",
-      number: invoice.number, date: invoice.date, title: invoice.title, notes: invoice.notes,
+      number: invoice.number, date: invoice.date, dueDate: invoice.dueDate, title: invoice.title, notes: invoice.notes,
       client: {
         name: invoice.clientName,
         nif: invoice.clientNif || invoice.taxId || client?.taxId || client?.nif,
@@ -478,7 +484,8 @@ export default function InvoiceDetailOrEditPage() {
   const stampSignatureUrl = company.stampSignatureUrl || "";
   const montantArrete = netAPayer;
   const savedStatus = getStatus(invoice);
-  const currentStatusBadge = getStatusBadge(savedStatus);
+  const late = daysLate(invoice);
+  const currentStatusBadge = late ? { label: `🔴 En retard de ${late} j`, style: "bg-red-100 text-red-700" } : getStatusBadge(savedStatus);
   const isProforma = invoice.type === "PROFORMA";
   const savedPayments = getPaymentEntries(invoice);
   const activePrintOption = printOption || invoice.printOption || "1";
@@ -604,6 +611,15 @@ export default function InvoiceDetailOrEditPage() {
                 📤 <span>Partager</span>
               </button>
 
+              {getRemainingAmount(invoice) > 0 && (
+                <button
+                  onClick={() => setShowReminder(true)}
+                  className="flex-1 md:flex-none px-3 md:px-4 py-2 rounded-xl text-sm font-medium bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200"
+                >
+                  🔔 Relancer
+                </button>
+              )}
+
               {!confirmingDelete ? (
                 <button
                   onClick={handleDeleteClick}
@@ -654,7 +670,16 @@ export default function InvoiceDetailOrEditPage() {
             {savedPayments.map((p, index) => (
               <li key={p.id ?? index} className="flex justify-between gap-3">
                 <span>{p.date ? new Date(p.date).toLocaleDateString("fr-FR") : "—"} · {p.method || "Espèces"}</span>
-                <span className="font-semibold whitespace-nowrap">{Number(p.amount).toLocaleString("fr-FR")} F CFA</span>
+                <span className="flex items-center gap-3 whitespace-nowrap">
+                  <span className="font-semibold">{Number(p.amount).toLocaleString("fr-FR")} F CFA</span>
+                  <button
+                    type="button"
+                    onClick={() => downloadReceipt({ invoice, index, company }).catch((error) => { console.error("Erreur reçu :", error); showToast("Impossible de créer le reçu.", "error"); })}
+                    className="underline font-bold"
+                  >
+                    Reçu
+                  </button>
+                </span>
               </li>
             ))}
           </ul>
@@ -702,6 +727,7 @@ export default function InvoiceDetailOrEditPage() {
 
               {/* BLOC CLIENT */}
               <div className="flex justify-end relative z-10 mt-1.5 print:mt-1">
+                {!isProforma && invoice.dueDate && <p className="mr-auto text-xs print:text-[10px] font-bold">Échéance : {new Date(invoice.dueDate).toLocaleDateString("fr-FR")}</p>}
                 <div className="w-[300px] max-w-full border border-gray-300 bg-gray-100 p-2 text-[11px] print:text-[10px] space-y-0.5 rounded-lg shadow-sm">
                   <p className="font-bold text-gray-900">DOIT : {invoice.clientName}</p>
                   <p className="text-gray-700">NIF : {clientNifDisplay}</p>
@@ -853,6 +879,13 @@ export default function InvoiceDetailOrEditPage() {
               </div>
             </div>
 
+            {invoiceType !== "PROFORMA" && (
+              <div className="md:w-1/4">
+                <label className="block text-sm font-semibold mb-1">Échéance</label>
+                <input type="date" value={dueDate} min={invoiceDate} onChange={(e) => setDueDate(e.target.value)} className="w-full p-3 border rounded-xl bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none" />
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-semibold mb-1">Titre / Objet <span className="text-gray-400 font-normal text-xs">(optionnel)</span></label>
@@ -995,6 +1028,14 @@ export default function InvoiceDetailOrEditPage() {
           </form>
         )}
       </main>
+
+      {showReminder && (
+        <ReminderModal
+          invoice={invoice} company={company} onClose={() => setShowReminder(false)}
+          phone={invoice.clientPhone || currentCustomer?.phone}
+          email={invoice.clientEmail || currentCustomer?.email}
+        />
+      )}
 
       <ShareModal
         open={showShare} onClose={() => setShowShare(false)}

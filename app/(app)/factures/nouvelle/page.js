@@ -7,6 +7,7 @@ import { collection, getDocs, doc, getDoc, addDoc, serverTimestamp } from "fireb
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
 import {
+  addDays, DEFAULT_DUE_DAYS,
   STATUS, DEFAULT_TVA_RATE, DEFAULT_RSPS_RATE, computeTotals, lineAmount, numberToWords, nextInvoiceNumber, todayISO,
 } from "@/lib/invoice";
 import { saveInvoice, newInvoiceRef, DuplicateNumberError } from "@/lib/invoiceStore";
@@ -297,6 +298,9 @@ export default function NewInvoicePage() {
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [numberManuallyEdited, setNumberManuallyEdited] = useState(false);
   const [invoiceDate, setInvoiceDate] = useState(todayISO());
+  // null : échéance proposée automatiquement (date d'émission + 30 jours)
+  const [chosenDueDate, setChosenDueDate] = useState(null);
+  const dueDate = chosenDueDate ?? addDays(invoiceDate, DEFAULT_DUE_DAYS);
   const [selectedClientId, setSelectedClientId] = useState("");
   const [invoiceTitle, setInvoiceTitle] = useState("");
   const [notes, setNotes] = useState(""); // 🆕 Notes / conditions pour le client
@@ -411,6 +415,7 @@ export default function NewInvoicePage() {
   const buildPdf = () => createInvoicePdf({
     isProforma: documentType === "PROFORMA",
     number: invoiceNumber, date: invoiceDate, title: invoiceTitle, notes,
+    dueDate: documentType === "PROFORMA" ? "" : dueDate,
     client: {
       name: selectedCustomerObj?.name || selectedCustomerObj?.businessName,
       nif: selectedCustomerObj?.taxId || selectedCustomerObj?.nif,
@@ -451,7 +456,7 @@ export default function NewInvoicePage() {
         clientAddress: selectedCustomer?.address || "",
         clientPhone: selectedCustomer?.phone || "",
         clientEmail: selectedCustomer?.email || "",
-        date: invoiceDate, items, mainOeuvre: totals.mainOeuvre, remise: montantRemise, status: STATUS.PENDING, printOption,
+        date: invoiceDate, dueDate: documentType === "PROFORMA" ? "" : dueDate, items, mainOeuvre: totals.mainOeuvre, remise: montantRemise, status: STATUS.PENDING, printOption,
         payments: [], paymentDate: "", paymentMethod: "",
         createdAt: new Date().toISOString(),
         totalBrut, totalAchat: totalBrut, totalHt, totalHorsTaxe: totalHt,
@@ -575,6 +580,12 @@ export default function NewInvoicePage() {
               <label className="block text-xs font-bold text-gray-600 uppercase mb-1">Date d'émission</label>
               <input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} className="w-full p-3 border rounded-xl bg-gray-50 text-sm" required />
             </div>
+            {documentType !== "PROFORMA" && (
+              <div>
+                <label className="block text-xs font-bold text-gray-600 uppercase mb-1">Échéance</label>
+                <input type="date" value={dueDate} min={invoiceDate} onChange={(e) => setChosenDueDate(e.target.value)} className="w-full p-3 border rounded-xl bg-gray-50 text-sm" />
+              </div>
+            )}
           </div>
 
           {/* SÉLECTEUR D'EN-TÊTE + TITRE */}
@@ -804,6 +815,7 @@ export default function NewInvoicePage() {
 
                 {/* BLOC CLIENT */}
                 <div className="flex justify-end relative z-10 mt-1.5">
+                  {!isProforma && dueDate && <p className="mr-auto text-xs font-bold">Échéance : {new Date(dueDate).toLocaleDateString("fr-FR")}</p>}
                   <div className="w-[300px] max-w-full border border-gray-300 bg-gray-100 p-2 text-[11px] space-y-0.5 rounded-lg shadow-sm">
                     <p className="font-bold text-gray-900">DOIT : {clientDisplayName}</p>
                     <p className="text-gray-700">NIF : {clientNifDisplay}</p>

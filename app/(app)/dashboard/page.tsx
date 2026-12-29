@@ -9,7 +9,7 @@ import { auth, db } from "@/firebase";
 
 import { useSubscription } from "@/components/SubscriptionProvider";
 import {
-  STATUS, STATUS_LABEL, getStatus, isProforma, getPaymentEntries, getRemainingAmount, todayISO,
+  STATUS, STATUS_LABEL, getStatus, isProforma, getPaymentEntries, getRemainingAmount, todayISO, isOverdue,
 } from "@/lib/invoice";
 
 const escapeHtml = (value: unknown) =>
@@ -143,6 +143,8 @@ export default function DashboardPage() {
 
   const isOverdue30Days = (inv: any): boolean => {
     if (!isPending(inv)) return false;
+    // Avec une échéance, elle fait foi ; sinon, plus de 30 jours après l'émission
+    if (inv.dueDate) return isOverdue(inv);
     const invDateStr = inv.date || inv.createdAt || Date.now();
     const diffDays = (new Date().getTime() - new Date(invDateStr).getTime()) / (1000 * 60 * 60 * 24);
     return diffDays > 30;
@@ -418,11 +420,11 @@ export default function DashboardPage() {
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-gray-400 font-medium">
                         <span>Facture {inv.number || 'N/A'}</span>
-                        <span className="text-red-500 font-semibold whitespace-nowrap">&gt; 30 jours de retard</span>
+                        <span className="text-red-500 font-semibold whitespace-nowrap">{inv.dueDate ? "Échéance dépassée" : "Plus de 30 jours"}</span>
                       </div>
                     </div>
                   )) : (
-                    <div className="p-8 text-center text-gray-400 text-xs font-medium">🎉 Aucune facture de plus de 30 jours en attente !</div>
+                    <div className="p-8 text-center text-gray-400 text-xs font-medium">🎉 Aucune facture en retard !</div>
                   )}
                 </div>
               </div>
