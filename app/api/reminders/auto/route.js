@@ -6,6 +6,7 @@ import { getAdminDb } from "@/lib/firebaseAdmin";
 import { sendWhatsAppMessage, buildBillioReminderMessage, buildFirstInvoiceMessage } from "@/lib/afrimsg";
 import { sendReminderEmail, sendFirstInvoiceEmail } from "@/lib/email";
 import { planReminder, planFirstInvoiceNudge } from "@/lib/reminders";
+import { isWhatsappEnabled } from "@/lib/whatsappSwitch";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -64,10 +65,11 @@ export async function GET(request) {
   try {
     const db = getAdminDb();
     const users = await db.collection("users").get();
+    const options = { whatsapp: await isWhatsappEnabled() };
 
     for (const userDoc of users.docs) {
       const user = userDoc.data();
-      const nudge = planFirstInvoiceNudge(user);
+      const nudge = planFirstInvoiceNudge(user, new Date(), options);
       if (nudge && (await userDoc.ref.collection("invoices").limit(1).get()).empty) {
         if (dryRun) planned.push({ uid: userDoc.id, stage: "première facture", channel: nudge.channel });
         else if (Date.now() - startedAt > TIME_BUDGET_MS) count.postponed++;
@@ -75,12 +77,12 @@ export async function GET(request) {
       }
 
       // Lecture des réglages seulement pour les comptes proches de l'échéance
-      if (!planReminder(user)) {
+      if (!planReminder(user, {}, new Date(), options)) {
         count.skipped++;
         continue;
       }
       const companySnap = await userDoc.ref.collection("settings").doc("company").get();
-      const plan = planReminder(user, companySnap.data());
+      const plan = planReminder(user, companySnap.data(), new Date(), options);
 
       if (!plan.phone && !plan.email) {
         count.unreachable++;
@@ -136,7 +138,7 @@ export async function GET(request) {
           createdAt: FieldValue.serverTimestamp(),
         });
 
-        if (channel.name === "whatsapp") await pause(2000); // évite les envois en rafale
+        await pause(channel.name === "whatsapp" ? 2000 : 600); // évite les envois en rafale
       }
     }
 

@@ -51,3 +51,14 @@ test("message première facture : seulement les nouveaux inscrits en essai", () 
     assert.equal(planFirstInvoiceNudge(account, now), null);
   }
 });
+
+test("WhatsApp désactivé : les rappels et l'accompagnement passent par email", () => {
+  const off = { whatsapp: false };
+  const at = new Date("2026-06-10T08:00:00Z");
+  const account = { email: "client@example.com", whatsappNumber: "90000001", subscriptionStatus: "trial" };
+  const reminder = planReminder({ ...account, trialEndDate: "2026-06-13T08:00:00Z" }, {}, at, off);
+  assert.equal(reminder.phone, "");
+  assert.equal(reminder.email, "client@example.com");
+  const nudge = planFirstInvoiceNudge({ ...account, createdAt: "2026-06-08T08:00:00Z" }, at, off);
+  assert.equal(nudge.channel, "email");
+});

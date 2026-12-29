@@ -117,6 +117,7 @@ export default function AdminDashboardPage() {
   const [activeTab, setActiveTab] = useState("overview");
   const [isSavingPricing, setIsSavingPricing] = useState(false);
   const [isSavingHelp, setIsSavingHelp] = useState(false);
+  const [whatsappEnabled, setWhatsappEnabled] = useState(true);
   const [filterStatus, setFilterStatus] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -199,6 +200,21 @@ export default function AdminDashboardPage() {
     });
     return () => unsub();
   }, [isAdminVerified]);
+
+  // ── Interrupteur WhatsApp (temps réel) ──
+  useEffect(() => {
+    if (!isAdminVerified) return;
+    const unsub = onSnapshot(doc(db, "config", "notifications"), (snap) => setWhatsappEnabled(snap.data()?.whatsappEnabled !== false));
+    return () => unsub();
+  }, [isAdminVerified]);
+
+  const handleToggleWhatsapp = async () => {
+    const enable = !whatsappEnabled;
+    if (!confirm(enable ? "Réactiver l'envoi des messages WhatsApp ?" : "Désactiver WhatsApp ? Les rappels partiront uniquement par email.")) return;
+    try {
+      await setDoc(doc(db, "config", "notifications"), { whatsappEnabled: enable, updatedAt: new Date().toISOString() }, { merge: true });
+    } catch (error) { alert(`❌ Erreur : ${error.message}`); }
+  };
 
   // ── Statistiques rappel (temps réel) ──
   useEffect(() => {
@@ -588,12 +604,13 @@ export default function AdminDashboardPage() {
     return `${greeting}\n\nVotre abonnement *Billio* expire dans *${user.daysLeft} jour(s)*. Pensez à renouveler dès maintenant pour éviter toute interruption de service.${instructions}`;
   };
 
-  const isReminderTarget = (u) => (!!u.phone || isValidEmail(u.email)) && (u.status === "expired" || u.daysLeft <= 3) && u.status !== "disabled";
+  const canWhatsapp = (u) => whatsappEnabled && !!u.phone;
+  const isReminderTarget = (u) => (canWhatsapp(u) || isValidEmail(u.email)) && (u.status === "expired" || u.daysLeft <= 3) && u.status !== "disabled";
 
   // ⭐ MODIFIÉ : ajout du logging Firestore à chaque envoi
   const handleSendReminder = async (user) => {
-    const channel = user.phone ? "whatsapp" : (isValidEmail(user.email) ? "email" : null);
-    if (!channel) { alert("Ce client n'a ni numéro de téléphone ni email valide"); return; }
+    const channel = canWhatsapp(user) ? "whatsapp" : (isValidEmail(user.email) ? "email" : null);
+    if (!channel) { alert(whatsappEnabled ? "Ce client n'a ni numéro de téléphone ni email valide" : "WhatsApp est désactivé et ce client n'a pas d'email valide"); return; }
     setSendingReminderTo(user.uid);
     const messageContent = channel === "whatsapp" ? buildReminderMessage(user) : null;
     try {
@@ -644,8 +661,8 @@ export default function AdminDashboardPage() {
     const targets = usersList.filter(isReminderTarget);
     if (targets.length === 0) { alert("Aucun client à rappeler (expiré ou ≤ 3 jours) parmi les clients joignables."); return; }
     if (targets.length === 1) { await handleSendReminder(targets[0]); return; }
-    const whatsappTargets = targets.filter((u) => u.phone);
-    const emailTargets = targets.filter((u) => !u.phone && isValidEmail(u.email));
+    const whatsappTargets = targets.filter(canWhatsapp);
+    const emailTargets = targets.filter((u) => !canWhatsapp(u) && isValidEmail(u.email));
     if (!confirm(`Envoyer un rappel à ${targets.length} client(s) ?\n\n📱 WhatsApp : ${whatsappTargets.length}\n✉️ Email : ${emailTargets.length}`)) return;
     setIsSendingBulkReminder(true);
     try {
@@ -924,6 +941,19 @@ export default function AdminDashboardPage() {
         <div className="p-4 md:p-10 space-y-8 md:space-y-10 max-w-7xl w-full mx-auto pb-20">
 
           {/* TAB : OVERVIEW */}
+          {(activeTab === "overview" || activeTab === "users") && (
+            <div className={`mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border p-5 ${whatsappEnabled ? "bg-slate-900/60 border-slate-700" : "bg-amber-500/10 border-amber-500/40"}`}>
+              <div>
+                <p className="font-black text-white text-sm flex items-center gap-2"><IconWhatsApp className="w-5 h-5 text-emerald-400" /> Envoi WhatsApp : {whatsappEnabled ? "activé" : "désactivé"}</p>
+                <p className="text-slate-400 text-xs mt-1">{whatsappEnabled ? "Les rappels partent par WhatsApp et par email." : "Les rappels et les alertes partent uniquement par email."}</p>
+              </div>
+              <button type="button" role="switch" aria-checked={whatsappEnabled} aria-label="Envoi des messages WhatsApp" onClick={handleToggleWhatsapp}
+                className={`relative shrink-0 h-8 w-14 rounded-full transition-colors ${whatsappEnabled ? "bg-emerald-500" : "bg-slate-600"}`}>
+                <span className={`absolute top-1 left-1 h-6 w-6 rounded-full bg-white transition-transform ${whatsappEnabled ? "translate-x-6" : ""}`} />
+              </button>
+            </div>
+          )}
+
           {activeTab === "overview" && (
             <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -1141,7 +1171,7 @@ export default function AdminDashboardPage() {
                             {isReminderTarget(u) && (
                               <button onClick={() => handleSendReminder(u)} disabled={sendingReminderTo === u.uid}
                                 className={`inline-flex items-center gap-2 px-3 py-2 font-bold text-xs rounded-xl transition-all border disabled:opacity-50 ${u.phone ? "bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 border-blue-500/20" : "bg-purple-500/10 hover:bg-purple-500/20 text-purple-400 border-purple-500/20"}`}
-                                title={u.phone ? "Envoyer un rappel par WhatsApp" : "Envoyer un rappel par Email"}>
+                                title={canWhatsapp(u) ? "Envoyer un rappel par WhatsApp" : "Envoyer un rappel par Email"}>
                                 {sendingReminderTo === u.uid ? <div className={`w-3 h-3 border-2 rounded-full animate-spin ${u.phone ? "border-blue-400/30 border-t-blue-400" : "border-purple-400/30 border-t-purple-400"}`}></div> : u.phone ? <IconChat /> : <IconMail />}
                                 {u.phone ? "Rappel" : "Rappel (Email)"}
                               </button>
