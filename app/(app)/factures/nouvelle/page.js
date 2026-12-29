@@ -7,7 +7,7 @@ import { collection, getDocs, doc, getDoc, addDoc, serverTimestamp } from "fireb
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
 import {
-  addDays, DEFAULT_DUE_DAYS,
+  addDays, DEFAULT_DUE_DAYS, signatureLabels,
   STATUS, DEFAULT_TVA_RATE, DEFAULT_RSPS_RATE, computeTotals, lineAmount, numberToWords, nextInvoiceNumber, todayISO,
 } from "@/lib/invoice";
 import { saveInvoice, newInvoiceRef, DuplicateNumberError } from "@/lib/invoiceStore";
@@ -176,19 +176,20 @@ function ShareModal({ open, onClose, defaultPhone, defaultEmail, defaultMessage,
   );
 }
 
-function SignatureBlock({ stampSignatureUrl }) {
+function SignatureBlock({ stampSignatureUrl, signer }) {
   return (
     <div className="text-center">
-      <p className="font-bold text-[11px] print:text-[10px] underline mb-2">LE RESPONSABLE</p>
+      <p className="font-bold text-[11px] print:text-[10px] underline mb-2">{signer.title}</p>
       {stampSignatureUrl ? (
         <div style={{ width: "160px", height: "80px" }} className="flex items-center justify-center">
           <img src={stampSignatureUrl} alt="Cachet & Signature" crossOrigin="anonymous" className="stamp-signature-img" style={{ maxWidth: "160px", maxHeight: "80px", objectFit: "contain", display: "block" }} />
         </div>
       ) : (
-        <div className="border border-dashed border-gray-300 bg-white rounded flex items-center justify-center text-[9px] print:text-[8px] text-gray-400 italic" style={{ width: "160px", height: "70px" }}>
+        <div className="border border-dashed border-gray-300 bg-white rounded print:invisible flex items-center justify-center text-[9px] print:text-[8px] text-gray-400 italic" style={{ width: "160px", height: "70px" }}>
           Cachet &amp; Signature
         </div>
       )}
+      {signer.name && <p className="font-bold text-[11px] print:text-[10px] mt-1">{signer.name}</p>}
     </div>
   );
 }
@@ -722,8 +723,9 @@ export default function NewInvoicePage() {
                 box-sizing: border-box !important;
                 padding: 4mm 12mm 6mm 12mm !important; margin: 0 !important;
                 border-radius: 0 !important; border: none !important; box-shadow: none !important;
-                display: block !important;
+                display: flex !important; flex-direction: column !important; min-height: 296mm !important;
               }
+              .invoice-signature-wrapper { margin-top: auto !important; }
               .invoice-content { position: relative !important; }
 
               /* OPTION 2 — forcé en row, no-wrap */
@@ -763,7 +765,6 @@ export default function NewInvoicePage() {
               .logo-container-option1 { display: flex !important; align-items: center !important; justify-content: center !important; height: 210px !important; width: 100% !important; overflow: hidden !important; flex-shrink: 0 !important; }
               .logo-img-option1 { height: 210px !important; width: auto !important; max-width: 420px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
 
-              .invoice-signature-wrapper { margin-top: 8mm !important; }
               .invoice-signature { margin-bottom: 3mm !important; }
               .invoice-footer { margin-top: 2mm !important; padding-bottom: 1mm !important; }
               .stamp-signature-img { max-width: 160px !important; max-height: 80px !important; object-fit: contain !important; display: block !important; }
@@ -921,7 +922,7 @@ export default function NewInvoicePage() {
                 <div className="invoice-signature mt-4">
                   <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-3">
                     <div />
-                    <SignatureBlock stampSignatureUrl={stampSignatureUrl} />
+                    <SignatureBlock stampSignatureUrl={stampSignatureUrl} signer={signatureLabels(companyData || {})} />
                   </div>
                 </div>
                 <div className="invoice-footer mt-4">

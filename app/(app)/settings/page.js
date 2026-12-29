@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { onAuthStateChanged } from "firebase/auth";
 import { doc, getDoc, setDoc, onSnapshot } from "firebase/firestore";
 import { auth, db } from "@/firebase";
+import { signatureLabels } from "@/lib/invoice";
 
 const getDaysRemaining = (endDateValue) => {
   if (!endDateValue) return 0;
@@ -48,6 +49,9 @@ export default function SettingsPage() {
   const [services, setServices] = useState("");
   const [address, setAddress] = useState("");
   const [bankAccount, setBankAccount] = useState("");
+  const [signerTitle, setSignerTitle] = useState("");
+  const [signerName, setSignerName] = useState("");
+  const [showSignerName, setShowSignerName] = useState(true);
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [nif, setNif] = useState("");
@@ -135,6 +139,9 @@ export default function SettingsPage() {
           setServices(data.services || "");
           setAddress(data.address || "");
           setBankAccount(data.bankAccount || "");
+          setSignerTitle(data.signerTitle || "");
+          setSignerName(data.signerName || "");
+          setShowSignerName(data.showSignerName !== false);
           setPhone(data.phone || "");
           setEmail(data.email || "");
           setNif(data.nif || "");
@@ -271,6 +278,9 @@ export default function SettingsPage() {
           services,
           address,
           bankAccount: bankAccount.trim(),
+          signerTitle: signerTitle.trim(),
+          signerName: signerName.trim(),
+          showSignerName,
           phone,
           email,
           nif,
@@ -557,7 +567,7 @@ export default function SettingsPage() {
               <label className="block text-xs font-semibold text-gray-700 mb-1.5">
                 Cachet & Signature{" "}
                 <span className="font-normal text-gray-500">
-                  (image unique scannée — apparaîtra sous "LE RESPONSABLE" sur
+                  (image unique scannée — apparaîtra sous le titre du signataire sur
                   vos factures)
                 </span>
               </label>
@@ -633,7 +643,7 @@ export default function SettingsPage() {
                   <div className="flex justify-end">
                     <div className="text-right">
                       <p className="text-xs font-bold underline text-gray-700 mb-2">
-                        LE RESPONSABLE
+                        {signatureLabels({ signerTitle }).title}
                       </p>
                       <div className="w-36 h-20 relative">
                         <img
@@ -642,13 +652,47 @@ export default function SettingsPage() {
                           className="max-w-full max-h-full object-contain"
                         />
                       </div>
-                      <p className="text-[9px] text-gray-400 italic mt-1">
-                        Cachet & Signature
+                      <p className="text-xs font-bold text-gray-700 mt-1">
+                        {signatureLabels({ signerName, showSignerName }).name}
                       </p>
                     </div>
                   </div>
                 </div>
               )}
+            </div>
+
+            {/* ── SIGNATAIRE ── */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Titre au-dessus de la signature
+                </label>
+                <input
+                  type="text"
+                  value={signerTitle}
+                  onChange={(e) => setSignerTitle(e.target.value)}
+                  maxLength={40}
+                  className="w-full p-2.5 text-sm border rounded-xl bg-gray-50 outline-none focus:border-blue-400 focus:bg-white transition-colors"
+                  placeholder="LE RESPONSABLE"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Nom sous la signature
+                </label>
+                <input
+                  type="text"
+                  value={signerName}
+                  onChange={(e) => setSignerName(e.target.value)}
+                  maxLength={60}
+                  className="w-full p-2.5 text-sm border rounded-xl bg-gray-50 outline-none focus:border-blue-400 focus:bg-white transition-colors"
+                  placeholder="Ex : Kossi AMÉGAN"
+                />
+                <label className="flex items-center gap-2 mt-2 text-xs text-gray-600 cursor-pointer">
+                  <input type="checkbox" checked={showSignerName} onChange={(e) => setShowSignerName(e.target.checked)} className="w-4 h-4 accent-blue-600" />
+                  Afficher ce nom sur les factures
+                </label>
+              </div>
             </div>
 
             {/* ── NOM + SITE WEB ── */}

@@ -44,3 +44,30 @@ test("PDF : texte compatible avec les polices intégrées", () => {
   assert.equal(pdfText("M. Ɖɔgbe — Œuvre"), "M. Dogbe — Œuvre");
   assert.equal(pdfText("Merci 🙂, à bientôt"), "Merci, à bientôt");
 });
+
+test("PDF : titre et nom du signataire, coordonnées complètes au pied de page", () => {
+  const written = [];
+  function SpyPdf(...args) {
+    const doc = new jsPDF(...args);
+    const original = doc.text.bind(doc);
+    doc.text = (content, ...rest) => { written.push([].concat(content).join(" ")); return original(content, ...rest); };
+    return doc;
+  }
+  const items = [{ description: "Service", quantity: 1, unitPrice: 1000 }];
+  const text = (company) => {
+    written.length = 0;
+    buildInvoicePdf(SpyPdf, { number: "F1", date: "2026-01-05", items, totals: computeTotals({ items }), company });
+    return written.join("\n");
+  };
+  const company = {
+    signerTitle: "LE DIRECTEUR", signerName: "Kossi Amegan",
+    address: "Quartier Hedzranawoe, Boulevard Jean-Paul II, Lome, Togo", phone: "+228 90 00 00 00 / +228 99 00 00 00",
+    email: "contact@atelier-kossi.tg", website: "www.atelier-kossi.tg",
+  };
+  const shown = text(company);
+  assert.match(shown, /LE DIRECTEUR/);
+  assert.match(shown, /Kossi Amegan/);
+  assert.match(shown, /www\.atelier-kossi\.tg/);
+  assert.doesNotMatch(text({ ...company, showSignerName: false }), /Kossi Amegan/);
+  assert.match(text({}), /LE RESPONSABLE/);
+});

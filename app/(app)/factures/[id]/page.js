@@ -10,10 +10,11 @@ import { useSubscription } from "@/components/SubscriptionProvider";
 import {
   STATUS, DEFAULT_TVA_RATE, DEFAULT_RSPS_RATE, computeTotals, lineAmount, numberToWords, getStatus,
   getPaymentEntries, canDelete, resolvePayments, todayISO,
-  getRemainingAmount, daysLate,
+  getRemainingAmount, daysLate, signatureLabels,
 } from "@/lib/invoice";
 import { saveInvoice, deleteInvoice, DuplicateNumberError } from "@/lib/invoiceStore";
 import { createInvoicePdf } from "@/lib/invoicePdf";
+import { printPdf } from "@/lib/printPdf";
 import { downloadReceipt } from "@/lib/receiptPdf";
 import ReminderModal from "@/components/ReminderModal";
 
@@ -192,21 +193,22 @@ function ShareModal({ open, onClose, defaultPhone, defaultEmail, defaultMessage,
 }
 
 // ─── Composant SignatureBlock ──────────────────────────────────────────────────
-function SignatureBlock({ stampSignatureUrl, paymentInfo }) {
+function SignatureBlock({ stampSignatureUrl, paymentInfo, signer }) {
   return (
     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-3 print:gap-4">
       <div className="text-[9px] print:text-[8px] text-gray-500">{paymentInfo}</div>
       <div className="text-center">
-        <p className="font-bold text-[11px] print:text-[10px] underline mb-2">LE RESPONSABLE</p>
+        <p className="font-bold text-[11px] print:text-[10px] underline mb-2">{signer.title}</p>
         {stampSignatureUrl ? (
           <div style={{ width: "160px", height: "80px" }} className="flex items-center justify-center">
             <img src={stampSignatureUrl} alt="Cachet & Signature" crossOrigin="anonymous" className="stamp-signature-img" style={{ maxWidth: "160px", maxHeight: "80px", objectFit: "contain", display: "block" }} />
           </div>
         ) : (
-          <div className="border border-dashed border-gray-300 bg-white rounded flex items-center justify-center text-[9px] print:text-[8px] text-gray-400 italic" style={{ width: "160px", height: "70px" }}>
+          <div className="border border-dashed border-gray-300 bg-white rounded print:invisible flex items-center justify-center text-[9px] print:text-[8px] text-gray-400 italic" style={{ width: "160px", height: "70px" }}>
             Cachet &amp; Signature
           </div>
         )}
+        {signer.name && <p className="font-bold text-[11px] print:text-[10px] mt-1">{signer.name}</p>}
       </div>
     </div>
   );
@@ -455,18 +457,36 @@ export default function InvoiceDetailOrEditPage() {
       (await buildPdf()).save(pdfFilename);
     } catch (error) {
       console.error("Erreur PDF:", error);
-      showToast("Impossible de créer le PDF. Utilisez « Imprimer ».", "error");
+      showToast("Impossible de créer le PDF. Réessayez.", "error");
     } finally {
       setIsGeneratingPdf(false);
     }
   };
 
-  const handlePrint = () => {
-    const originalTitle = document.title;
-    document.title = `${docLabel}_${invoice.number}_${invoice.clientName || "Client"}`;
-    window.print();
-    setTimeout(() => { document.title = originalTitle; }, 1000);
+  const handlePrint = async () => {
+    setIsGeneratingPdf(true);
+    try {
+      if (printPdf(await buildPdf(), pdfFilename) === "download") {
+        showToast("Ouvrez le PDF téléchargé puis choisissez « Imprimer ».", "success", "PDF prêt");
+      }
+    } catch (error) {
+      console.error("Erreur impression :", error);
+      showToast("Impossible de préparer l'impression.", "error");
+    } finally {
+      setIsGeneratingPdf(false);
+    }
   };
+
+  // Ctrl+P / Cmd+P imprime aussi le PDF, pas la page affichée
+  useEffect(() => {
+    const onKey = (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "p" || isEditing || !invoice) return;
+      event.preventDefault();
+      handlePrint();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const handleOpenShare = () => {
     if (isEditing) { showToast("Enregistrez vos modifications avant de partager.", "error"); return; }
@@ -527,8 +547,9 @@ export default function InvoiceDetailOrEditPage() {
             box-sizing: border-box !important;
             padding: 4mm 12mm 6mm 12mm !important; margin: 0 !important;
             border-radius: 0 !important; border: none !important; box-shadow: none !important;
-            display: block !important;
+            display: flex !important; flex-direction: column !important; min-height: 296mm !important;
           }
+          .invoice-signature-wrapper { margin-top: auto !important; }
           .invoice-content { position: relative !important; }
           .header-option2 { display: flex !important; flex-direction: row !important; justify-content: space-between !important; align-items: flex-start !important; border-bottom: 2px solid ${brandColor} !important; padding-bottom: 4px !important; margin-bottom: 4px !important; position: relative !important; z-index: 10 !important; gap: 12px !important; flex-wrap: nowrap !important; width: 100% !important; }
           .header-option2-left { display: flex !important; flex-direction: row !important; align-items: center !important; gap: 8px !important; flex: 0 0 auto !important; min-width: 0 !important; }
@@ -538,7 +559,6 @@ export default function InvoiceDetailOrEditPage() {
           .logo-container-option1 { display: flex !important; align-items: center !important; justify-content: center !important; height: 210px !important; width: 100% !important; overflow: hidden !important; flex-shrink: 0 !important; }
           .logo-img-option1 { height: 210px !important; width: auto !important; max-width: 420px !important; object-fit: contain !important; display: block !important; flex-shrink: 0 !important; }
 
-          .invoice-signature-wrapper { margin-top: 8mm !important; }
           .invoice-signature { margin-bottom: 3mm !important; }
           .invoice-footer { margin-top: 2mm !important; padding-bottom: 1mm !important; }
           .stamp-signature-img { max-width: 160px !important; max-height: 80px !important; object-fit: contain !important; display: block !important; }
@@ -827,7 +847,7 @@ export default function InvoiceDetailOrEditPage() {
 
             <div className="invoice-signature-wrapper">
               <div className="invoice-signature mt-4 print:mt-0">
-                <SignatureBlock stampSignatureUrl={stampSignatureUrl} paymentInfo={paymentInfoNode} />
+                <SignatureBlock stampSignatureUrl={stampSignatureUrl} paymentInfo={paymentInfoNode} signer={signatureLabels(company)} />
               </div>
               <div className="invoice-footer mt-4 print:mt-0">
                 <div className="w-full border-t-2 pt-1.5 print:pt-1 text-[9px] print:text-[8px] text-center text-gray-600 bg-white" style={{ borderColor: brandColor }}>
