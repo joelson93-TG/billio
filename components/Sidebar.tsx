@@ -1,16 +1,58 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { auth } from "@/firebase";
 import { useRouter } from "next/navigation";
 
+// Menu replié ou non sur ordinateur, mémorisé dans le navigateur
+const COLLAPSE_KEY = "billio:menu-replie";
+const COLLAPSE_EVENT = "billio:menu";
+const subscribeCollapsed = (notify: () => void) => {
+  window.addEventListener(COLLAPSE_EVENT, notify);
+  return () => window.removeEventListener(COLLAPSE_EVENT, notify);
+};
+const readCollapsed = () => {
+  try { return localStorage.getItem(COLLAPSE_KEY) === "1"; } catch { return false; }
+};
+const writeCollapsed = (value: boolean) => {
+  try { localStorage.setItem(COLLAPSE_KEY, value ? "1" : "0"); } catch {}
+  window.dispatchEvent(new Event(COLLAPSE_EVENT));
+};
+
+function Hamburger({ label, onClick, expanded, className }: { label: string; onClick: () => void; expanded: boolean; className: string }) {
+  return (
+    <button type="button" onClick={onClick} aria-label={label} title={label} aria-expanded={expanded} aria-controls="menu-lateral"
+      className={`w-10 h-10 shrink-0 flex items-center justify-center rounded-xl cursor-pointer transition-colors ${className}`}>
+      <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+        <path strokeLinecap="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16" />
+      </svg>
+    </button>
+  );
+}
+
 export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [isAdmin, setIsAdmin] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false);
+  const closeMobile = () => setMobileOpen(false);
+
+  // Sur téléphone : Échap ferme le menu et la page derrière ne défile pas
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMobileOpen(false); };
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [mobileOpen]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -97,95 +139,79 @@ export default function Sidebar() {
     },
   ];
 
+  const isCurrent = (href: string) => pathname === href || (href !== "/dashboard" && !!pathname?.startsWith(href));
+  const currentName = navItems.find((item) => isCurrent(item.href))?.name || "Billio";
+  const itemClass = "flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-colors";
+
   return (
-    <aside 
-      className="z-50 shrink-0 print:hidden 
-                 fixed top-0 left-0 right-0 h-16 flex flex-row items-center justify-between 
-                 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3
-                 md:sticky md:top-0 md:h-screen md:w-64 md:flex-col md:justify-start 
-                 md:bg-slate-900 md:border-b-0 md:border-r md:px-0 md:shadow-xl md:shadow-slate-900/10"
-    >
-      
-      <div className="flex items-center gap-2.5 shrink-0 md:h-16 md:px-6 md:border-b md:border-slate-800 md:w-full mr-2 md:mr-0">
-        <div className="w-8 h-8 bg-blue-600 rounded flex items-center justify-center text-white font-bold text-sm shadow-sm">
-          B
+    <>
+      {/* Téléphone : barre du haut avec le bouton menu */}
+      <header className="md:hidden print:hidden fixed top-0 inset-x-0 h-16 z-40 flex items-center gap-3 px-3 bg-slate-900 border-b border-slate-800 text-white">
+        <Hamburger label="Ouvrir le menu" expanded={mobileOpen} onClick={() => setMobileOpen(true)} className="hover:bg-slate-800" />
+        <span className="font-bold truncate">{currentName}</span>
+      </header>
+
+      <div aria-hidden="true" onClick={closeMobile}
+        className={`md:hidden print:hidden fixed inset-0 z-40 bg-slate-950/60 transition-opacity duration-300 ${mobileOpen ? "opacity-100" : "opacity-0 pointer-events-none"}`} />
+
+      {/* Ordinateur, menu replié : il ne reste que le bouton pour le rouvrir */}
+      {collapsed && (
+        <div className="hidden md:block print:hidden shrink-0 w-14">
+          <div className="sticky top-0 z-50 pt-3 pl-2">
+            <Hamburger label="Afficher le menu" expanded={false} onClick={() => writeCollapsed(false)} className="bg-slate-900 text-white shadow-md hover:bg-slate-700" />
+          </div>
         </div>
-        <span className="text-base sm:text-lg font-bold text-white tracking-tight hidden sm:block md:block">Billio.</span>
-      </div>
-      
-      <nav 
-        aria-label="Menu principal" 
-        className="flex-1 flex items-center md:flex-col md:justify-start md:items-stretch md:w-full 
-                   overflow-x-auto md:overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+      )}
+
+      <aside id="menu-lateral"
+        className={`print:hidden shrink-0 overflow-hidden bg-slate-900 z-50
+                    fixed top-0 left-0 h-dvh w-72 max-w-[85vw] shadow-2xl transition-all duration-300 motion-reduce:transition-none
+                    md:sticky md:h-screen md:max-w-none md:shadow-none md:translate-x-0
+                    ${mobileOpen ? "translate-x-0 visible" : "-translate-x-full invisible"}
+                    ${collapsed ? "md:w-0 md:invisible" : "md:w-64 md:visible"}`}
       >
-        <ul className="flex flex-row items-center space-x-1 sm:space-x-2 
-                       md:flex-col md:justify-start md:space-x-0 md:space-y-1.5 md:px-3 md:py-6 md:w-full min-w-max md:min-w-0">
-          {navItems.map((item) => {
-            const isActive = pathname === item.href || (item.href !== '/dashboard' && pathname?.startsWith(item.href));
-            
-            return (
-              <li key={item.href} className="md:w-full">
-                <Link
-                  href={item.href}
-                  aria-current={isActive ? "page" : undefined}
-                  title={item.fullName || item.name}
-                  className={`flex items-center justify-center p-2.5 rounded-xl transition-all duration-200 group
-                             md:flex-row md:justify-start md:gap-3 md:px-4 md:py-3 md:text-sm md:font-medium
-                             ${isActive
-                                ? "text-blue-400 bg-blue-500/10 md:bg-blue-600 md:text-white md:shadow-md md:shadow-blue-600/20"
-                                : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 md:hover:text-white md:hover:bg-slate-800"
-                             }`}
-                >
-                  <span className={`transition-transform duration-200 ${isActive ? "scale-110 md:scale-100" : "group-hover:scale-110 md:group-hover:scale-100"}`}>
-                    {item.icon}
-                  </span>
-                  
-                  <span className="hidden md:inline text-sm font-medium leading-tight truncate">
-                    {item.fullName || item.name}
-                  </span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
+        <div className="w-72 max-w-[85vw] md:w-64 h-full flex flex-col">
+          <div className="h-16 shrink-0 flex items-center gap-2.5 px-4 border-b border-slate-800">
+            <div className="w-8 h-8 bg-blue-600 rounded flex items-center justify-center text-white font-bold text-sm">B</div>
+            <span className="flex-1 text-lg font-bold text-white tracking-tight">Billio.</span>
+            <Hamburger label="Fermer le menu" expanded onClick={() => { closeMobile(); if (window.matchMedia("(min-width: 768px)").matches) writeCollapsed(true); }} className="text-slate-300 hover:text-white hover:bg-slate-800" />
+          </div>
 
-      <div className="flex items-center shrink-0 ml-1 md:ml-0 md:p-4 md:border-t md:border-slate-800 md:w-full md:flex-col md:gap-2 md:items-stretch">
-        
-        {isAdmin && (
-          <Link 
-            href="/admin" 
-            title="Espace Administrateur"
-            className="flex items-center justify-center p-2.5 rounded-xl transition-all duration-200 group mr-1 md:mr-0
-                       md:flex-row md:justify-start md:gap-3 md:px-4 md:py-3 md:text-sm md:font-bold
-                       text-indigo-400 bg-indigo-500/10 hover:text-white hover:bg-indigo-600
-                       md:bg-gradient-to-r md:from-indigo-600 md:to-blue-600 md:text-white md:shadow-md md:hover:from-indigo-500 md:hover:to-blue-500"
-          >
-            <svg className="w-5 h-5 shrink-0 transition-transform duration-200 group-hover:scale-110 md:group-hover:scale-100" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-            </svg>
-            <span className="hidden md:inline leading-tight truncate text-left">
-              Admin
-            </span>
-          </Link>
-        )}
+          <nav aria-label="Menu principal" className="flex-1 overflow-y-auto px-3 py-5">
+            <ul className="space-y-1.5">
+              {navItems.map((item) => {
+                const isActive = isCurrent(item.href);
+                return (
+                  <li key={item.href}>
+                    <Link href={item.href} onClick={closeMobile} aria-current={isActive ? "page" : undefined}
+                      className={`${itemClass} ${isActive ? "bg-blue-600 text-white shadow-md shadow-blue-600/20" : "text-slate-400 hover:text-white hover:bg-slate-800"}`}>
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="truncate">{item.fullName || item.name}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
 
-        <button
-          onClick={handleLogout}
-          title="Déconnexion"
-          className="flex items-center justify-center p-2.5 rounded-xl transition-all duration-200 group cursor-pointer
-                     md:flex-row md:justify-start md:gap-3 md:px-4 md:py-3 md:text-sm md:font-medium
-                     text-red-500 hover:text-red-400 hover:bg-red-500/10"
-        >
-          <svg className="w-5 h-5 text-red-500 group-hover:text-red-400 group-hover:scale-110 md:group-hover:scale-100 transition-all duration-200 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-          </svg>
-          <span className="hidden md:inline leading-tight truncate text-left">
-            Déconnexion
-          </span>
-        </button>
-
-      </div>
-    </aside>
+          <div className="shrink-0 p-3 space-y-2 border-t border-slate-800">
+            {isAdmin && (
+              <Link href="/admin" onClick={closeMobile} className={`${itemClass} font-bold text-white bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500`}>
+                <svg className="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+                <span>Admin</span>
+              </Link>
+            )}
+            <button type="button" onClick={handleLogout} className={`w-full ${itemClass} cursor-pointer text-red-500 hover:text-red-400 hover:bg-red-500/10`}>
+              <svg className="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
+              <span>Déconnexion</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+    </>
   );
 }
