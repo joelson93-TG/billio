@@ -8,13 +8,10 @@ import { collection, doc, onSnapshot, query, orderBy, getDoc } from "firebase/fi
 import { auth, db } from "@/firebase";
 
 import { useSubscription } from "@/components/SubscriptionProvider";
+import JournalModal from "@/components/JournalModal";
 import {
   STATUS, STATUS_LABEL, getStatus, isProforma, getPaymentEntries, getRemainingAmount, todayISO, isOverdue,
 } from "@/lib/invoice";
-
-const escapeHtml = (value: unknown) =>
-  String(value ?? "").replace(/[&<>"']/g, (c) =>
-    (({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }) as Record<string, string>)[c]);
 
 const monthKeyOf = (isoDate: string) => String(isoDate || "").slice(0, 7);
 
@@ -41,8 +38,6 @@ export default function DashboardPage() {
   const [isNotificationsOpen, setIsNotificationsOpen] = useState<boolean>(false);
 
   const todayStr = new Date().toISOString().split('T')[0];
-  const [reportStart, setReportStart] = useState<string>(todayStr);
-  const [reportEnd, setReportEnd] = useState<string>(todayStr);
 
   const [filterPeriodType, setFilterPeriodType] = useState<PeriodType>("all");
   const [filterStartDate, setFilterStartDate] = useState<string>("");
@@ -228,76 +223,7 @@ export default function DashboardPage() {
     new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'XOF', maximumFractionDigits: 0 })
       .format(amount).replace('XOF', 'F CFA');
 
-  const handleOpenReportModal = () => {
-    if (filterStartDate) setReportStart(filterStartDate);
-    if (filterEndDate) setReportEnd(filterEndDate);
-    setIsModalOpen(true);
-  };
-
-  const handleGenerateReport = () => {
-    const rows = allPayments
-      .filter((p: any) => {
-        const day = String(p.date).slice(0, 10);
-        return day >= reportStart && day <= reportEnd;
-      })
-      .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
-    const totalAmount = rows.reduce((sum: number, p: any) => sum + Number(p.amount), 0);
-    const company = escapeHtml(businessData?.businessName || 'Entreprise');
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    const htmlContent = `
-      <!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8">
-      <title>Journal d'Encaissement - ${company}</title>
-      <style>
-        body{font-family:Arial,sans-serif;color:#111827;padding:40px;margin:0;background:#f9fafb;}
-        .page-container{background:#fff;padding:40px;border-radius:12px;box-shadow:0 4px 6px -1px rgb(0 0 0/.1);max-width:900px;margin:0 auto;}
-        .action-bar{background:#111827;padding:15px 30px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;margin:-40px -40px 30px -40px;border-radius:12px 12px 0 0;}
-        .btn{padding:10px 20px;font-weight:bold;border-radius:8px;cursor:pointer;font-size:13px;border:none;color:white;}
-        .btn-back{background:#2563eb;}.btn-print{background:#10b981;}
-        .header{display:flex;justify-content:space-between;border-bottom:2px solid #e5e7eb;padding-bottom:20px;margin-bottom:30px;}
-        table{width:100%;border-collapse:collapse;margin-top:10px;}
-        th,td{padding:12px;text-align:left;border-bottom:1px solid #e5e7eb;font-size:13px;}
-        th{background:#f9fafb;font-weight:bold;font-size:11px;text-transform:uppercase;}
-        .text-right{text-align:right;}
-        .badge-partial{display:inline-block;background:#fef3c7;color:#d97706;font-size:10px;font-weight:bold;padding:2px 6px;border-radius:4px;margin-top:4px;text-transform:uppercase;}
-        .total-box{margin-top:30px;background:#f9fafb;padding:15px 20px;border-radius:8px;display:flex;justify-content:space-between;font-weight:bold;}
-        @media print{body{padding:0;background:white;}.page-container{padding:0;box-shadow:none;}.action-bar{display:none;}}
-      </style></head><body>
-      <div class="page-container">
-        <div class="action-bar">
-          <button class="btn btn-back" onclick="window.close()">&larr; Retour</button>
-          <button class="btn btn-print" onclick="window.print()">Imprimer</button>
-        </div>
-        <div class="header">
-          <div>
-            <h1 style="margin:0;font-size:22px;text-transform:uppercase;">${company}</h1>
-            <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">Journal des encaissements (Incluant paiements partiels)</p>
-          </div>
-          <div style="text-align:right;font-size:12px;color:#6b7280;">
-            <p><strong>Période :</strong> ${new Date(reportStart).toLocaleDateString('fr-FR')} au ${new Date(reportEnd).toLocaleDateString('fr-FR')}</p>
-            <p><strong>Édité le :</strong> ${new Date().toLocaleDateString('fr-FR')}</p>
-          </div>
-        </div>
-        <div style="font-size:18px;font-weight:bold;text-transform:uppercase;margin-bottom:20px;">Situation des encaissements</div>
-        <table>
-          <thead><tr><th>N° Facture</th><th>Client</th><th>Date règlement</th><th>Mode</th><th class="text-right">Montant Encaissé</th></tr></thead>
-          <tbody>
-            ${rows.length > 0 ? rows.map((p: any) => `<tr>
-                <td>${escapeHtml(p.invoice.number || 'N/A')}${getStatus(p.invoice) === STATUS.PARTIAL ? '<br><span class="badge-partial">Paiement partiel</span>' : ''}</td>
-                <td><strong>${escapeHtml(p.invoice.clientName)}</strong></td>
-                <td>${p.date ? new Date(p.date).toLocaleDateString('fr-FR') : '—'}</td>
-                <td>${escapeHtml(p.method || '—')}</td>
-                <td class="text-right"><strong>${new Intl.NumberFormat('fr-FR').format(p.amount)} F CFA</strong></td>
-              </tr>`).join('') : `<tr><td colspan="5" style="text-align:center;color:#9ca3af;padding:40px;">Aucun encaissement sur cette période.</td></tr>`}
-          </tbody>
-        </table>
-        <div class="total-box"><span>TOTAL ENCAISSÉ :</span><span>${new Intl.NumberFormat('fr-FR').format(totalAmount)} F CFA</span></div>
-      </div></body></html>
-    `;
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    setIsModalOpen(false);
-  };
+  const handleOpenReportModal = () => setIsModalOpen(true);
 
   // ── Écran de chargement ──
   if (isLoading) {
@@ -697,38 +623,9 @@ export default function DashboardPage() {
         </div>
       </main>
 
-      {/* MODAL JOURNAL D'ENCAISSEMENT */}
+      {/* JOURNAL D'ENCAISSEMENT */}
       {isModalOpen && (
-        <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-[2rem] max-w-md w-full p-6 md:p-8 shadow-2xl space-y-6 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center border-b border-gray-100 pb-4">
-              <h3 className="text-base font-extrabold text-gray-900 uppercase tracking-tight">Éditer un journal</h3>
-              <button onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-gray-700 font-bold text-2xl cursor-pointer transition-colors">&times;</button>
-            </div>
-            <div className="space-y-5">
-              <div>
-                <label className="block text-xs font-bold text-gray-600 uppercase mb-2">Date de début</label>
-                <input type="date" value={reportStart} onChange={(e) => setReportStart(e.target.value)}
-                  className="w-full py-4 sm:py-3.5 px-4 border border-gray-200 rounded-xl bg-gray-50/50 text-gray-900 text-base sm:text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent transition-all" />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-600 uppercase mb-2">Date de fin</label>
-                <input type="date" value={reportEnd} onChange={(e) => setReportEnd(e.target.value)}
-                  className="w-full py-4 sm:py-3.5 px-4 border border-gray-200 rounded-xl bg-gray-50/50 text-gray-900 text-base sm:text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent transition-all" />
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-3 pt-4">
-              <button onClick={() => setIsModalOpen(false)}
-                className="px-5 py-4 sm:py-3.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-base sm:text-sm font-bold rounded-xl transition-colors cursor-pointer active:scale-[0.98]">
-                Annuler
-              </button>
-              <button onClick={handleGenerateReport}
-                className="px-6 py-4 sm:py-3.5 bg-blue-600 hover:bg-blue-700 text-white text-base sm:text-sm font-bold rounded-xl transition-all shadow-lg shadow-blue-600/30 hover:-translate-y-0.5 cursor-pointer active:scale-[0.98]">
-                Générer le rapport
-              </button>
-            </div>
-          </div>
-        </div>
+        <JournalModal payments={allPayments} initialStart={filterStartDate} initialEnd={filterEndDate} onClose={() => setIsModalOpen(false)} />
       )}
     </div>
   );

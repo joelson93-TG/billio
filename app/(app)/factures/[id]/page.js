@@ -1066,6 +1066,7 @@ export default function InvoiceDetailOrEditPage() {
           invoice={invoice} company={company} onClose={() => setShowReminder(false)}
           phone={invoice.clientPhone || currentCustomer?.phone}
           email={invoice.clientEmail || currentCustomer?.email}
+          client={currentCustomer}
         />
       )}
 
