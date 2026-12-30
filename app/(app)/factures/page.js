@@ -545,6 +545,12 @@ export default function InvoicesListPage() {
                             >
                               Voir / Éditer
                             </Link>
+                            <Link
+                              href={`/factures/nouvelle?copie=${invoice.id}`}
+                              className="text-sm font-semibold text-gray-600 hover:text-gray-900 whitespace-nowrap"
+                            >
+                              Dupliquer
+                            </Link>
 
                             {isLocked ? (
                               <span

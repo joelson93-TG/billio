@@ -6,12 +6,14 @@ import { onAuthStateChanged } from "firebase/auth";
 import { collection, getDocs, doc, getDoc, addDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "@/firebase";
 import { useSubscription } from "@/components/SubscriptionProvider";
-import {
+import { isProforma as isProformaDoc,
   addDays, DEFAULT_DUE_DAYS, signatureLabels,
   STATUS, DEFAULT_TVA_RATE, DEFAULT_RSPS_RATE, computeTotals, lineAmount, numberToWords, nextInvoiceNumber, todayISO,
 } from "@/lib/invoice";
 import { saveInvoice, newInvoiceRef, DuplicateNumberError } from "@/lib/invoiceStore";
 import { createInvoicePdf } from "@/lib/invoicePdf";
+import { useCatalogue, CatalogueSuggestions } from "@/components/useCatalogue";
+import { describeLine } from "@/lib/catalogue";
 
 function generateItemId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
@@ -313,6 +315,7 @@ export default function NewInvoicePage() {
   const [hasRsps, setHasRsps] = useState(false);
   const [rspsRate, setRspsRate] = useState(DEFAULT_RSPS_RATE);
   const [printOption, setPrintOption] = useState("1"); // 🆕 sélecteur dans le formulaire
+  const { products } = useCatalogue();
 
   const showToast = useCallback((message, type = "success", title) => {
     setToast({ message, type, title });
@@ -336,6 +339,24 @@ export default function NewInvoicePage() {
         if (customersList.length > 0) setSelectedClientId(customersList[0].id);
         const invSnap = await getDocs(collection(db, "users", user.uid, "invoices"));
         setAllInvoicesData(invSnap.docs.map((d) => d.data()));
+
+        // « Dupliquer » : on reprend le contenu, avec un nouveau numéro et la date du jour
+        const copyId = new URLSearchParams(window.location.search).get("copie");
+        const source = invSnap.docs.find((d) => d.id === copyId)?.data();
+        if (source) {
+          setDocumentType(isProformaDoc(source) ? "PROFORMA" : "FACTURE");
+          if (customersList.some((c) => c.id === source.clientId)) setSelectedClientId(source.clientId);
+          setInvoiceTitle(source.title || "");
+          setNotes(source.notes || "");
+          if (source.items?.length) setItems(source.items.map((i) => ({ ...i, id: generateItemId() })));
+          setMainOeuvre(source.mainOeuvre || 0);
+          setRemise(source.remise || 0);
+          setHasTva(!!source.hasTva);
+          if (source.tvaRate != null) setTvaRate(source.tvaRate);
+          setHasRsps(!!(source.hasRsps || source.applyRsps));
+          if (source.rspsRate != null) setRspsRate(source.rspsRate);
+          if (source.printOption) setPrintOption(source.printOption);
+        }
       } catch (error) {
         console.error("Erreur lors du chargement :", error);
         showToast("Impossible de charger les données initiales.", "error");
@@ -376,6 +397,7 @@ export default function NewInvoicePage() {
   const handleAddItem = () => setItems([...items, { id: generateItemId(), description: "", quantity: 1, unitPrice: 0 }]);
   const handleRemoveItem = (itemId) => { if (items.length > 1) setItems(items.filter((i) => i.id !== itemId)); };
   const handleItemChange = (itemId, field, value) => setItems(items.map((i) => (i.id === itemId ? { ...i, [field]: value } : i)));
+  const handleDescriptionChange = (itemId, value) => setItems(items.map((i) => (i.id === itemId ? describeLine(i, value, products) : i)));
   const handleNumberChange = (e) => { setNumberManuallyEdited(true); setInvoiceNumber(e.target.value); };
   const handleTypeChange = (type) => { setDocumentType(type); setNumberManuallyEdited(false); };
 
@@ -620,7 +642,7 @@ export default function NewInvoicePage() {
             <h2 className="text-sm font-bold text-gray-800 uppercase tracking-wide mb-3">Désignation des prestations / produits</h2>
             {items.map((item) => (
               <div key={item.id} className="flex flex-col sm:flex-row gap-2 mb-3 sm:mb-2 sm:items-center bg-gray-50 sm:bg-transparent p-3 sm:p-0 rounded-xl border sm:border-0">
-                <input type="text" value={item.description} onChange={(e) => handleItemChange(item.id, "description", e.target.value)} className="w-full sm:flex-1 min-w-0 p-2.5 border rounded-xl text-base sm:text-sm bg-white sm:bg-gray-50 focus:bg-white" placeholder="Description" aria-label="Description" required />
+                <input type="text" list="catalogue" value={item.description} onChange={(e) => handleDescriptionChange(item.id, e.target.value)} className="w-full sm:flex-1 min-w-0 p-2.5 border rounded-xl text-base sm:text-sm bg-white sm:bg-gray-50 focus:bg-white" placeholder="Description" aria-label="Description" required />
                 <div className="flex gap-2 items-end sm:items-center">
                   <label className="w-20 shrink-0">
                     <span className="sm:hidden block text-[10px] font-bold text-gray-500 uppercase mb-0.5">Qté</span>
@@ -636,6 +658,7 @@ export default function NewInvoicePage() {
               </div>
             ))}
             <button type="button" onClick={handleAddItem} className="px-4 py-2 border border-blue-600 text-blue-600 hover:bg-blue-50 rounded-xl text-sm font-medium mt-2 transition-colors cursor-pointer">+ Ajouter une ligne</button>
+            <CatalogueSuggestions products={products} />
           </div>
 
           {/* REMISE / TVA / RSPS */}

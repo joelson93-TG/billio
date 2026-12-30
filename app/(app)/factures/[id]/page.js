@@ -14,6 +14,8 @@ import {
 } from "@/lib/invoice";
 import { saveInvoice, deleteInvoice, DuplicateNumberError } from "@/lib/invoiceStore";
 import { createInvoicePdf } from "@/lib/invoicePdf";
+import { useCatalogue, CatalogueSuggestions } from "@/components/useCatalogue";
+import { describeLine } from "@/lib/catalogue";
 import { printPdf } from "@/lib/printPdf";
 import { downloadReceipt } from "@/lib/receiptPdf";
 import ReminderModal from "@/components/ReminderModal";
@@ -275,6 +277,7 @@ export default function InvoiceDetailOrEditPage() {
   const [applyRsps, setApplyRsps] = useState(false);
   const [rspsRate, setRspsRate] = useState(DEFAULT_RSPS_RATE);
   const [printOption, setPrintOption] = useState("1");
+  const { products } = useCatalogue();
   const [payments, setPayments] = useState([]);
   const [amountReceived, setAmountReceived] = useState("");
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -338,6 +341,8 @@ export default function InvoiceDetailOrEditPage() {
   const handleAddItem = () => setItems([...items, { id: generateItemId(), description: "", quantity: 1, unitPrice: 0 }]);
   const handleRemoveItem = (itemId) => items.length > 1 && setItems(items.filter((i) => i.id !== itemId));
   const handleItemChange = (itemId, field, value) => setItems(items.map((i) => i.id === itemId ? { ...i, [field]: value } : i));
+
+  const handleDescriptionChange = (itemId, value) => setItems(items.map((i) => i.id === itemId ? describeLine(i, value, products) : i));
 
   const currentCustomer = customers.find((c) => c.id === (selectedClientId || invoice?.clientId));
   const clientNifDisplay = currentCustomer?.taxId || currentCustomer?.nif || invoice?.clientNif || invoice?.taxId || "N/A";
@@ -630,6 +635,12 @@ export default function InvoiceDetailOrEditPage() {
               >
                 📤 <span>Partager</span>
               </button>
+              <Link
+                href={`/factures/nouvelle?copie=${id}`}
+                className="flex-1 md:flex-none text-center px-3 md:px-4 py-2 rounded-xl text-sm font-medium bg-gray-100 hover:bg-gray-200 text-gray-800"
+              >
+                Dupliquer
+              </Link>
 
               {getRemainingAmount(invoice) > 0 && (
                 <button
@@ -968,9 +979,10 @@ export default function InvoiceDetailOrEditPage() {
 
             <div>
               <label className="block text-sm font-semibold mb-2">Lignes de prestations</label>
+              <CatalogueSuggestions products={products} />
               {items.map((item) => (
                 <div key={item.id} className="flex flex-col sm:flex-row gap-2 mb-4 sm:mb-2 items-start sm:items-center bg-gray-50 sm:bg-transparent p-3 sm:p-0 rounded-lg border sm:border-none">
-                  <input type="text" value={item.description} onChange={(e) => handleItemChange(item.id, "description", e.target.value)} className="w-full sm:flex-1 p-3 sm:p-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Description" required />
+                  <input type="text" list="catalogue" value={item.description} onChange={(e) => handleDescriptionChange(item.id, e.target.value)} className="w-full sm:flex-1 p-3 sm:p-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Description" required />
                   <div className="flex w-full sm:w-auto gap-2 items-center">
                     <input type="number" min="0.01" step="any" value={item.quantity} onChange={(e) => handleItemChange(item.id, "quantity", e.target.value)} className="flex-1 sm:w-20 p-3 sm:p-2 border rounded-lg text-center" placeholder="Qté" required />
                     <input type="number" min="0" value={item.unitPrice} onChange={(e) => handleItemChange(item.id, "unitPrice", e.target.value)} className="flex-1 sm:w-32 p-3 sm:p-2 border rounded-lg text-right" placeholder="P.U" required />
