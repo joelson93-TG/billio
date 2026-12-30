@@ -322,7 +322,7 @@ export default function SettingsPage() {
 
     try {
       const handler = window.FedaPay.init({
-        public_key: "pk_live_Mw6qp4n5H1AhgzOOYp1XZFWh",
+        public_key: "pk_live_qm6kpVFLH7iihMnrZhBNzH3k",
         transaction: {
           amount: plan.price,
           description: `Abonnement Billio - ${plan.duration}`,
